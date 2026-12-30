@@ -1,0 +1,9 @@
+/* Figma number tokens are unitless; use calc(var(--token) * 1px) for lengths. */
+:root {
+  --figma-color-ink-da7d9d0762: rgb(23 38 34 / 1);
+  --figma-color-paper-adc1b568bb: rgb(244 242 236 / 1);
+  --figma-color-accent-7ce0088b10: rgb(195 239 114 / 1);
+  --figma-color-muted-3e70b3916b: rgb(101 113 107 / 1);
+  --figma-space-24-dd67cba827: 24;
+  --figma-radius-16-d1f0bddb72: 16;
+}

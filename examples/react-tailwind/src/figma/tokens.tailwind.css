@@ -1,0 +1,7 @@
+/* Import after tokens.css in a Tailwind CSS v4 entry stylesheet. */
+@theme inline {
+  --color-figma-color-ink-da7d9d0762: var(--figma-color-ink-da7d9d0762);
+  --color-figma-color-paper-adc1b568bb: var(--figma-color-paper-adc1b568bb);
+  --color-figma-color-accent-7ce0088b10: var(--figma-color-accent-7ce0088b10);
+  --color-figma-color-muted-3e70b3916b: var(--figma-color-muted-3e70b3916b);
+}

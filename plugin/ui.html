@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="sr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; font: 12px/1.5 Inter, system-ui, sans-serif; color: var(--figma-color-text, #e8e8e8); background: var(--figma-color-bg, #242424); }
+  header { display: flex; align-items: center; gap: 10px; margin-bottom: 20px; }
+  .mark { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; background: #bdfb66; color: #172312; font-size: 22px; font-weight: 700; }
+  h1 { font-size: 18px; letter-spacing: -.5px; margin: 0; } p { margin: 0 0 16px; }
+  .muted { color: var(--figma-color-text-secondary, #aaa); }
+  label { display: block; font-weight: 600; margin: 16px 0 6px; }
+  input { width: 100%; padding: 10px; border: 1px solid var(--figma-color-border, #555); border-radius: 6px; background: var(--figma-color-bg-secondary, #333); color: inherit; font: inherit; }
+  button { width: 100%; border: 0; border-radius: 6px; background: #bdfb66; color: #172312; font: 600 12px Inter, system-ui, sans-serif; padding: 12px; cursor: pointer; margin: 12px 0; }
+  button:disabled { opacity: .55; cursor: wait; } :focus-visible { outline: 2px solid #86aaff; outline-offset: 3px; }
+  .status { display: flex; gap: 8px; align-items: center; padding: 10px 0; font-weight: 600; }
+  .dot { background: #8c8c8c; width: 7px; height: 7px; border-radius: 100%; flex-shrink: 0; }
+  .connected .dot { background: #83d449; }
+  #context { margin-bottom: 14px; overflow-wrap: anywhere; }
+  #log { border-top: 1px solid var(--figma-color-border, #555); padding-top: 12px; font-size: 11px; max-height: 70px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .note { font-size: 11px; margin-top: 12px; }
+</style>
+<header><div class="mark" aria-hidden="true">↔</div><h1>Design Bridge</h1></header>
+<p class="muted">Poveži ovaj dokument sa našim radnim prostorom i kreiraj dizajn kroz razgovor.</p>
+<label for="token">Ključ za povezivanje</label>
+<input id="token" type="password" placeholder="Ključ prikazan pri pokretanju servisa" autocomplete="off" spellcheck="false" aria-describedby="hint">
+<div id="hint" class="muted note">Lokalna veza na ovom računaru.</div>
+<button id="connect">Poveži dokument</button>
+<div class="status" id="status" role="status" aria-live="polite"><span class="dot"></span><span id="statusText">Nije povezano</span></div>
+<div id="context" class="muted">Čitam dokument…</div>
+<div id="log" class="muted" role="log" aria-live="polite">Spremno za zajednički rad.</div>
+<p class="note muted">Ostavi plugin otvoren dok radimo. Izmene možeš vratiti Figma Undo komandom.</p>
+<script>
+  const BASE = 'http://localhost:3847';
+  const token = document.getElementById('token');
+  const button = document.getElementById('connect');
+  const log = document.getElementById('log');
+  // Figma's sandboxed iframe may not expose secure-context crypto.randomUUID.
+  const clientId = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+  let connected = false, connecting = false, documentInfo = {}, pending = null, polling = null;
+  function post(message) { parent.postMessage({ pluginMessage: message }, '*'); }
+  function status(text) { document.getElementById('statusText').textContent = text; document.getElementById('status').classList.toggle('connected', connected); }
+  async function request(path, data, signal) {
+    const response = await fetch(BASE + path, { method: data === undefined ? 'GET' : 'POST', headers: { Authorization: 'Bearer ' + token.value.trim(), 'Content-Type': 'application/json' }, body: data === undefined ? undefined : JSON.stringify(data), signal });
+    if (response.status === 204) return null;
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'HTTP ' + response.status);
+    return result;
+  }
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  async function loop() {
+    while (connected) {
+      try {
+        polling = new AbortController();
+        const job = await request('/next?clientId=' + clientId, undefined, polling.signal);
+        polling = null;
+        if (!connected) break;
+        if (!job) continue;
+        button.disabled = true;
+        status('Primenjujem izmene…');
+        log.textContent = 'Komanda: ' + job.command.op;
+        const result = await new Promise(resolve => { pending = { id: job.id, resolve }; post({ type: 'command', id: job.id, command: job.command }); });
+        // Retry only the result acknowledgment. Never execute a received mutation again.
+        let delivered = false;
+        while (connected && !delivered) {
+          try { await request('/result', { clientId, id: job.id, result }, AbortSignal.timeout(10000)); delivered = true; }
+          catch (error) { status('Čuvam rezultat; čekam vezu…'); log.textContent = error.message; await delay(2000); }
+        }
+        button.disabled = false;
+        status('Povezano');
+        log.textContent = result.ok ? '✓ ' + job.command.op + ' završeno.' : 'Greška: ' + result.error + (result.mayHaveChanges ? '\nDeo izmena je možda primenjen. Proveri dokument pre ponavljanja.' : '');
+      } catch (error) {
+        polling = null;
+        if (!connected) break;
+        status('Veza je prekinuta'); log.textContent = error.message + '\nProveri da li je lokalni servis pokrenut.';
+        connected = false; token.disabled = false; button.disabled = false; button.textContent = 'Poveži ponovo';
+      }
+    }
+  }
+  button.onclick = async () => {
+    if (connecting) return;
+    connecting = true; button.disabled = true;
+    try {
+      if (connected) {
+        await request('/disconnect', { clientId }, AbortSignal.timeout(5000));
+        connected = false;
+        if (polling) polling.abort();
+        token.disabled = false; button.textContent = 'Poveži dokument'; status('Nije povezano');
+      } else {
+        if (!/^[a-f0-9]{64}$/.test(token.value.trim())) throw new Error('Unesi ključ od 64 znaka iz lokalnog servisa.');
+        await request('/connect', { clientId, document: documentInfo.document, page: documentInfo.page }, AbortSignal.timeout(5000));
+        connected = true; token.disabled = true; button.textContent = 'Prekini vezu'; status('Povezano');
+        post({ type: 'save-token', token: token.value.trim() });
+        log.textContent = 'Dokument je povezan. Nastavi razgovor sa agentom.';
+        loop();
+      }
+    } catch (error) { status('Povezivanje nije uspelo'); log.textContent = error.message; }
+    finally { connecting = false; button.disabled = false; }
+  };
+  window.onmessage = event => {
+    // Figma forwards messages through wrapper iframes; source is not always parent.
+    const message = event.data && event.data.pluginMessage;
+    if (!message || typeof message !== 'object') return;
+    if (message.type === 'settings' && !token.value) token.value = message.token;
+    if (message.type === 'context') {
+      documentInfo = message;
+      document.getElementById('context').textContent = message.document + ' / ' + message.page + ' · Izabrano: ' + message.selection;
+    }
+    if (message.type === 'result' && pending && message.id === pending.id) { const resolve = pending.resolve; pending = null; resolve(message.result); }
+  };
+  post({ type: 'ready' });
+</script>
+</html>

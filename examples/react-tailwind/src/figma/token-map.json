@@ -1,0 +1,77 @@
+{
+  "tokens": [
+    {
+      "id": "VariableID:5:3",
+      "name": "Color/Ink",
+      "type": "COLOR",
+      "cssName": "--figma-color-ink-da7d9d0762",
+      "modes": {
+        "5:0": {
+          "name": "Default",
+          "selector": ":root"
+        }
+      }
+    },
+    {
+      "id": "VariableID:5:4",
+      "name": "Color/Paper",
+      "type": "COLOR",
+      "cssName": "--figma-color-paper-adc1b568bb",
+      "modes": {
+        "5:0": {
+          "name": "Default",
+          "selector": ":root"
+        }
+      }
+    },
+    {
+      "id": "VariableID:5:5",
+      "name": "Color/Accent",
+      "type": "COLOR",
+      "cssName": "--figma-color-accent-7ce0088b10",
+      "modes": {
+        "5:0": {
+          "name": "Default",
+          "selector": ":root"
+        }
+      }
+    },
+    {
+      "id": "VariableID:5:6",
+      "name": "Color/Muted",
+      "type": "COLOR",
+      "cssName": "--figma-color-muted-3e70b3916b",
+      "modes": {
+        "5:0": {
+          "name": "Default",
+          "selector": ":root"
+        }
+      }
+    },
+    {
+      "id": "VariableID:5:7",
+      "name": "Space/24",
+      "type": "FLOAT",
+      "cssName": "--figma-space-24-dd67cba827",
+      "modes": {
+        "5:0": {
+          "name": "Default",
+          "selector": ":root"
+        }
+      }
+    },
+    {
+      "id": "VariableID:5:8",
+      "name": "Radius/16",
+      "type": "FLOAT",
+      "cssName": "--figma-radius-16-d1f0bddb72",
+      "modes": {
+        "5:0": {
+          "name": "Default",
+          "selector": ":root"
+        }
+      }
+    }
+  ],
+  "warnings": []
+}

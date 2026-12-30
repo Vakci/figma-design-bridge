@@ -1,0 +1,17 @@
+{
+  "rootId": "5:20",
+  "capturedAt": "2026-09-14T19:23:19.624Z",
+  "componentSetId": "5:19",
+  "variants": [
+    {
+      "figmaId": "5:15",
+      "figmaName": "Style=Primary",
+      "propValue": "primary"
+    },
+    {
+      "figmaId": "5:17",
+      "figmaName": "Style=secundary",
+      "propValue": "secondary"
+    }
+  ]
+}

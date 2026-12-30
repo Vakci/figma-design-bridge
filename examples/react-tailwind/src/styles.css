@@ -1,0 +1,19 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "./figma/tokens.css";
+@import "./figma/tokens.tailwind.css";
+
+/* Friendly names reference the exported Figma IDs; values have one source. */
+@theme inline {
+  --font-sans: "Inter Variable", Inter, sans-serif;
+  --color-ink: var(--figma-color-ink-da7d9d0762);
+  --color-paper: var(--figma-color-paper-adc1b568bb);
+  --color-accent: var(--figma-color-accent-7ce0088b10);
+  --color-muted: var(--figma-color-muted-3e70b3916b);
+  --radius-toolkit: calc(var(--figma-radius-16-d1f0bddb72) * 1px);
+}
+
+@layer base {
+  body { margin: 0; font-family: var(--font-sans); }
+  button:not(:disabled), select { cursor: pointer; }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "figma-design-bridge",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "bin": { "design-bridge": "cli.mjs" },
+  "scripts": {
+    "start": "node bridge.mjs",
+    "test": "node --test test/*.test.mjs skill/scripts/*.test.mjs",
+    "figma": "node cli.mjs",
+    "demo": "node cli.mjs run examples/starter.json"
+  }
+}

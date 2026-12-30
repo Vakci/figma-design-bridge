@@ -1,0 +1,13 @@
+{
+  "name": "Design Bridge",
+  "id": "design-bridge-local",
+  "api": "1.0.0",
+  "editorType": ["figma"],
+  "main": "plugin/code.js",
+  "ui": "plugin/ui.html",
+  "documentAccess": "dynamic-page",
+  "networkAccess": {
+    "allowedDomains": ["none"],
+    "devAllowedDomains": ["http://localhost:3847"]
+  }
+}

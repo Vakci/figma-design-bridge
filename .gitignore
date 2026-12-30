@@ -1,0 +1,10 @@
+.bridge/
+output/
+plans/
+docs/superpowers/
+node_modules/
+dist/
+.playwright-cli/
+.code-review-graph/
+.code-review-graphignore
+.private-words.txt
