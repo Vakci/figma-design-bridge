@@ -15,6 +15,7 @@
 - `document`, `styles` and `variables` return short items with hex colours and `{ alias: id }`, which `style.upsert` and `variable.upsert` take back; `styles` and `variables` filter by `query`. `fonts` needs a `query` and returns at most 100 families.
 - Writes take what reads return: hex colours, variable IDs, `$ref` and `{ color, var }` as paints, and `padding`. `{ "var": id }` as a property value binds it at creation. Writing back a value that is already there keeps its variable or text style.
 - A batch is checked before it runs. An unknown operation or property, a missing field, or a `$ref` that is not defined yet is refused with `failedIndex` and `field`, and nothing changes.
+- `"atomic": true` on a command: when it fails, the plugin takes back what ran with Figma's undo, compares the document with its state before, and answers `rolledBack: true`, or `rolledBack: false` with `leftovers`. Off by default until it has been checked in a live Figma.
 - Images travel as base64 `data`; `image.create` no longer takes `bytes`. In a command for `run`, `file` names a local PNG, JPEG, GIF or SVG, in `image.create`, `svg.create` and IMAGE paints. Any other content is refused and nothing is sent.
 - `export` writes PNG, JPG, SVG or PDF by the file extension, with `--scale` or `--max`. `preview` saves a PNG of at most 1568 px. `image` and the `image.get` operation return the original of an image fill. `handoff` takes `--assets` and `--max-nodes`.
 - One image and all images of one answer may hold 5,000,000 bytes (1,500,000 per image before). Only the latest answer over 1 MB stays available to `result`.
@@ -32,6 +33,7 @@ What the CLI prints for the same document, line end included, on the fake that i
 | --- | ---: | ---: | ---: |
 | Starter batch, request (24, now 20 operations) | 7,041 | 6,006 | 6,100 |
 | Starter batch, answer | 21,542 | 1,287 | 1,723 |
+| Starter batch, answer when it was taken back | | 128 | 400 |
 | `get` of the screen, depth 2 (16 nodes) | 25,049 | 5,468 | 6,262 |
 | `get` of the screen, per node | 1,566 | 342 | 400 |
 | `tree` of the screen, per node (18 nodes, 1,138 bytes) | | 63 | 120 |

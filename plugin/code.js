@@ -9,9 +9,18 @@ const STYLE_PROPS = {
   EFFECT: ['name', 'description', 'effects'],
   GRID: ['name', 'description', 'layoutGrids']
 };
+const STYLE_LABELS = { PAINT: 'Paint', TEXT: 'Text', EFFECT: 'Effect', GRID: 'Grid' };
 const MAX_BYTES = 5000000; // Of one image, and of all `data` in one answer: as base64 it has to fit the 8 MiB body of a request.
 const FACTORIES = { FRAME: 'createFrame', RECTANGLE: 'createRectangle', ELLIPSE: 'createEllipse', TEXT: 'createText', COMPONENT: 'createComponent', LINE: 'createLine', VECTOR: 'createVector', SECTION: 'createSection' };
 const READ_OPS = new Set(['context', 'document', 'selection', 'get', 'tree', 'find', 'styles', 'variables', 'fonts', 'export', 'image.get', 'handoff']);
+const ATOMIC_DEFAULT = false; // Whether a failed batch is taken back when the command does not say. A check in live Figma decides it.
+// What an atomic batch reads before it starts, to compare after an undo.
+const RECORD_LIMIT = 2000; // Nodes; an object with more below it than that is reported as unchecked.
+const LEAVES_NODES = new Set(['node.clone', 'component.instance', 'selection.set', 'page.set']); // Mutating, but the nodes they name stay as they are.
+const FROM_NOTHING = ['node.create', 'image.create', 'svg.create'];
+const NOT_BELOW = new Set('name visible locked opacity blendMode fills strokes effects fillStyleId strokeStyleId effectStyleId'.split(' ')); // Props that change nothing below the node.
+const SIZING = ['layoutSizingHorizontal', 'layoutSizingVertical', 'layoutGrow', 'layoutAlign']; // On a child, these can change how its parent is sized.
+const HELD_BY_CHILDREN = ['GROUP', 'BOOLEAN_OPERATION', 'COMPONENT_SET']; // Follow their children, and go with the last one.
 NODE_PROPS.add('componentPropertyReferences');
 NODE_PROPS.add('isExposedInstance');
 // A compact read leaves out a property that equals its entry here. '*' covers the types without their own entry.
@@ -162,7 +171,8 @@ async function nativePaints(values, context) {
   for (const value of values) result.push(await nativePaint(value, context));
   return result;
 }
-async function snapshot(value, depth, budget) {
+/** What a node says about itself, without waiting for Figma. */
+function ownProperties(value) {
   const result = { id: value.id, type: value.type, name: value.name };
   if (value.parent) result.parentId = value.parent.id;
   for (const key of [...NODE_PROPS, 'boundVariables', 'componentProperties', 'componentPropertyDefinitions', 'variantProperties', 'absoluteBoundingBox']) {
@@ -173,13 +183,17 @@ async function snapshot(value, depth, budget) {
       catch (error) { (result.warnings || (result.warnings = [])).push(key + ': ' + error.message); }
     }
   }
+  if (value.type === 'TEXT' && [...RANGE_PROPS].some(k => result[k] === figma.mixed)) result.textSegments = value.getStyledTextSegments([...RANGE_PROPS]);
+  return result;
+}
+async function snapshot(value, depth, budget) {
+  const result = ownProperties(value);
   if (value.type === 'INSTANCE') {
     try {
       const main = await value.getMainComponentAsync();
       result.mainComponent = main && { id: main.id, name: main.name };
     } catch (error) { (result.warnings || (result.warnings = [])).push('mainComponent: ' + error.message); }
   }
-  if (value.type === 'TEXT' && [...RANGE_PROPS].some(k => result[k] === figma.mixed)) result.textSegments = value.getStyledTextSegments([...RANGE_PROPS]);
   if (value.type === 'PAGE') await value.loadAsync(); // Its children do not exist before that.
   if ('children' in value) {
     result.childCount = value.children.length;
@@ -191,6 +205,7 @@ async function snapshot(value, depth, budget) {
     }
     result.truncated = result.children.length < result.childCount;
   }
+  if (result.truncated || result.warnings) budget.partial = true;
   return JSON.parse(JSON.stringify(result, (_key, v) => typeof v === 'symbol' ? 'MIXED' : v));
 }
 const round = (value, scale) => Math.round(value * scale) / scale || 0; // never -0
@@ -365,6 +380,133 @@ async function find(command, context) {
   }
   return Object.assign({ matches, truncated }, warnings.length && { warnings });
 }
+/** One string per state, whatever order Figma gives the keys in. */
+const digest = value => JSON.stringify(value, (_key, v) => {
+  if (!isObject(v)) return typeof v === 'symbol' ? 'MIXED' : v;
+  const sorted = {};
+  for (const key of Object.keys(v).sort()) sorted[key] = v[key];
+  return sorted;
+});
+const place = value => value.parent ? value.parent.children.findIndex(item => item.id === value.id) : -1;
+// The kinds of objects a batch can change: how one is found again by ID, and what it holds itself.
+const OBJECTS = {
+  node: {
+    find: async nodeId => { const found = await figma.getNodeByIdAsync(nodeId); return found && !found.removed ? found : null; },
+    own: value => Object.assign(ownProperties(value), { place: place(value) })
+  },
+  style: { find: value => figma.getStyleByIdAsync(value), own: style => Object.assign(styleInfo(style), 'boundVariables' in style && { boundVariables: style.boundVariables }) },
+  variable: { find: value => figma.variables.getVariableByIdAsync(value), own: variableInfo },
+  collection: { find: value => figma.variables.getVariableCollectionByIdAsync(value), own: c => ({ name: c.name, modes: c.modes, defaultModeId: c.defaultModeId }) } // Not its variables: those the batch makes are checked themselves.
+};
+/**
+ * The objects that were there and that the batch can change, with their state now: ID → { kind, deep, state, partial }.
+ * All before the first operation, because one operation can change what a later one starts from.
+ */
+async function record(commands) {
+  const before = new Map(), budget = { remaining: RECORD_LIMIT };
+  const add = (value, kind, deep) => {
+    if (kind !== 'node' || !['PAGE', 'DOCUMENT'].includes(value.type)) before.set(value.id, { kind, deep: deep || !!(before.get(value.id) || {}).deep });
+  };
+  const load = value => typeof value === 'string' && value[0] !== '$' ? loadedNode(value, { refs: {} }) : null;
+  for (const command of commands.filter(c => !READ_OPS.has(c.op))) {
+    const { op, parentId } = command, props = Object(command.props), sizes = SIZING.some(key => key in props);
+    try {
+      const parent = (sizes || !FROM_NOTHING.includes(op)) && await load(parentId);
+      if (parent) add(parent, 'node');
+      const deep = op !== 'node.update' || !!parentId || Object.keys(props).some(key => !NOT_BELOW.has(key));
+      for (const nodeId of LEAVES_NODES.has(op) ? [] : [].concat(command.nodeIds || command.componentIds || command.nodeId || [])) {
+        const target = await load(nodeId);
+        if (!target) continue;
+        add(target, 'node', deep);
+        if (sizes && target.parent) add(target.parent, 'node');
+        for (let up = target.parent; up && HELD_BY_CHILDREN.includes(up.type); up = up.parent) add(up, 'node');
+      }
+    } catch (_) { /* The operation will fail on it too, or change() finds an object that nothing is known about. */ }
+  }
+  const upserts = async (op, kind, list) => {
+    const names = commands.filter(c => c.op === op).map(c => c.name);
+    try { if (names.length) for (const value of await list()) if (names.includes(value.name)) add(value, kind); } catch (_) { /* As above. */ }
+  };
+  for (const kind of new Set(commands.filter(c => c.op === 'style.upsert').map(c => c.kind))) await upserts('style.upsert', 'style', () => stylesOf(kind));
+  await upserts('collection.upsert', 'collection', () => figma.variables.getLocalVariableCollectionsAsync());
+  await upserts('variable.upsert', 'variable', () => figma.variables.getLocalVariablesAsync());
+  for (const [objectId, entry] of before) Object.assign(entry, await observe(objectId, entry, budget));
+  return before;
+}
+/** { state, partial, parents }: no state when it could not be read, null when the object does not exist, partial when some of it is missing. */
+async function observe(objectId, { kind, deep, made }, budget) {
+  try {
+    const value = await OBJECTS[kind].find(objectId);
+    if (!value) return { state: null };
+    if (made) {
+      const parents = [];
+      if (kind === 'node') for (let up = value.parent; up; up = up.parent) parents.push(up.id);
+      return { state: '', parents };
+    }
+    if (!deep) { const own = OBJECTS[kind].own(value); return { state: digest(own), partial: !!own.warnings }; }
+    const seen = { remaining: budget.remaining }, tree = await snapshot(value, Infinity, seen);
+    budget.remaining = seen.remaining - 1;
+    return { state: digest([place(value), tree]), partial: !!seen.partial };
+  } catch (_) { return {}; }
+}
+/** Notes an object that the batch made. */
+function made(value, kind, context) {
+  if (context.before && !context.before.has(value.id)) context.before.set(value.id, { kind, made: true });
+  return value;
+}
+/**
+ * Runs one write, and for an atomic batch notes whether it changed an object that was there before: Figma accepts writes that change nothing.
+ * It looks right before and after, so that what the person does meanwhile is not taken for a change of the batch.
+ */
+async function change(targets, context, write) {
+  const { before } = context;
+  if (!before) return write();
+  let watched;
+  for (const target of [].concat(targets)) {
+    if (!before.has(target.id)) before.set(target.id, {});
+    if (!before.get(target.id).made) watched = watched || target;
+  }
+  if (!watched || context.wrote) return write();
+  const look = () => { try { return digest(OBJECTS[before.get(watched.id).kind].own(watched)); } catch (_) { return null; } }; // null: it is gone
+  const earlier = look();
+  try { return await write(); }
+  finally { if (look() !== earlier) context.wrote = true; }
+}
+/** What is not as it was before the batch, as { id, kind }. A made node inside another made one is left out. */
+async function differences({ before }) {
+  const result = [], budget = { remaining: RECORD_LIMIT };
+  for (const [objectId, entry] of before) {
+    const now = await observe(objectId, entry, budget);
+    let kind;
+    if (now.state === undefined || !entry.made && typeof entry.state !== 'string') kind = 'unchecked';
+    else if (entry.made) kind = now.state === null || now.parents.some(up => (before.get(up) || {}).made) ? undefined : 'created';
+    else if (now.state !== entry.state) kind = now.state === null ? 'deleted' : 'changed';
+    else if (entry.partial) kind = 'unchecked';
+    if (kind) result.push({ id: objectId, kind });
+  }
+  return result;
+}
+/** Takes a failed batch back with Figma's undo and gives what is still different. Never throws, so that the error of the batch is what gets reported. */
+async function rollback(context) {
+  let left = await differences(context), undone = false;
+  // With nothing of the batch to take back, undo would take back the last thing the person did.
+  if (left.some(({ kind }) => kind === 'created' || context.wrote && kind !== 'unchecked')) {
+    try { figma.triggerUndo(); undone = true; } catch (_) { /* The comparison tells. */ }
+    left = await differences(context);
+  }
+  // New nodes land on the open page, so a batch that is sent again has to start from the same one, unless the person has moved on.
+  if (!left.length && context.opened) {
+    const { from, to } = context.opened;
+    try { if (figma.currentPage.id === to || !await OBJECTS.node.find(to)) await figma.setCurrentPageAsync(await OBJECTS.node.find(from)); }
+    catch (_) { left.push({ id: from, kind: 'unchecked' }); }
+  }
+  context.undone = undone && !left.length;
+  return left;
+}
+function openPage(page, context) {
+  context.opened = { from: context.opened ? context.opened.from : figma.currentPage.id, to: page.id };
+  return figma.setCurrentPageAsync(page);
+}
 async function loadFonts(target, fontName) {
   if (fontName) { await figma.loadFontAsync(fontName); return; }
   if (target.fontName === figma.mixed && target.type === 'TEXT') {
@@ -391,12 +533,13 @@ const holds = (source, key, value) => same(compactValue(key, source[key]), compa
 async function properties(target, input, context) {
   const props = {}, bound = {};
   const put = (key, value) => { (isBinding(value) ? bound : props)[key] = value; };
+  const write = action => change(target, context, action), set = (key, value) => write(() => { target[key] = value; });
   input = input || {};
   if (input.padding !== undefined) for (const [side, value] of paddingSides(input.padding)) put(side, value); // First, so that a named side wins.
   for (const key of Object.keys(input)) if (key !== 'padding' && !(input[key] === 'MIXED' && partsOf(key).length)) put(key, input[key]);
   for (const key of [...Object.keys(props), ...Object.keys(bound).filter(name => !FONT_BINDINGS.includes(name))]) assert(key in target, target.type + ' does not support ' + key);
   const textStyle = await loadTextStyle(props.textStyleId, context);
-  if (props.textStyleId !== undefined) await target.setTextStyleIdAsync(styleId(props.textStyleId, context));
+  if (props.textStyleId !== undefined) await write(() => target.setTextStyleIdAsync(styleId(props.textStyleId, context)));
   // Writing a value ends its style link or variable binding, rewriting a text drops its mixed styling, and a row gap needs a wrapping frame.
   // So what is there already stays as it is, and a read can be written back.
   const links = target.boundVariables || {};
@@ -407,35 +550,34 @@ async function properties(target, input, context) {
   }
   if ('fontName' in target) {
     await loadFonts(target, props.fontName);
-    if (props.fontName) target.fontName = props.fontName;
+    if (props.fontName) await set('fontName', props.fontName);
   }
   if (props.width !== undefined || props.height !== undefined) {
     const width = props.width === undefined ? target.width : props.width;
     const height = props.height === undefined ? target.height : props.height;
     assert(Number.isFinite(width) && width >= 0.01 && (height >= 0.01 && Number.isFinite(height) || target.type === 'LINE' && height === 0), 'Dimensions must be finite and positive');
-    if (target.type === 'SECTION') target.resizeWithoutConstraints(width, height);
-    else target.resize(width, height);
+    await write(() => target.type === 'SECTION' ? target.resizeWithoutConstraints(width, height) : target.resize(width, height));
   }
   // Apply layout and text in a stable order; JSON property order must not determine the result.
   const first = ['layoutMode', 'layoutWrap', 'characters'];
-  for (const key of first) if (props[key] !== undefined) target[key] = props[key];
+  for (const key of first) if (props[key] !== undefined) await set(key, props[key]);
   const last = ['textAutoResize', 'primaryAxisSizingMode', 'counterAxisSizingMode', 'layoutSizingHorizontal', 'layoutSizingVertical'];
   for (const key of Object.keys(props)) {
     if (['width', 'height', 'fontName', 'textStyleId'].concat(first, last).includes(key)) continue;
     if (['fillStyleId', 'strokeStyleId', 'effectStyleId', 'gridStyleId'].includes(key)) {
-      await target['set' + key[0].toUpperCase() + key.slice(1) + 'Async'](styleId(props[key], context));
-    } else target[key] = PAINT_PROPS.includes(key) ? await nativePaints(props[key], context) : props[key];
+      await write(() => target['set' + key[0].toUpperCase() + key.slice(1) + 'Async'](styleId(props[key], context)));
+    } else await set(key, PAINT_PROPS.includes(key) ? await nativePaints(props[key], context) : props[key]);
   }
-  for (const key of last) if (props[key] !== undefined) target[key] = props[key];
+  for (const key of last) if (props[key] !== undefined) await set(key, props[key]);
   for (const key of Object.keys(bound)) {
     const variable = await variableOf(bound[key].var, context);
-    try { target.setBoundVariable(key, variable); }
+    try { await write(() => target.setBoundVariable(key, variable)); }
     catch (error) { throw new Error(key + ': ' + error.message); }
   }
 }
 async function create(spec, context, parent) {
   parent = parent || (spec.parentId ? await parentNode(spec.parentId, context) : figma.currentPage);
-  const created = figma[FACTORIES[spec.kind]]();
+  const created = made(figma[FACTORIES[spec.kind]](), 'node', context);
   try {
     parent.appendChild(created);
     remember(spec.ref, created, context);
@@ -447,17 +589,16 @@ async function create(spec, context, parent) {
     return created;
   } catch (error) { created.remove(); throw error; }
 }
+const stylesOf = kind => figma['getLocal' + STYLE_LABELS[kind] + 'StylesAsync']();
+function styleInfo(style) {
+  const result = { id: style.id, type: style.type };
+  for (const prop of STYLE_PROPS[style.type]) result[prop] = style[prop];
+  return result;
+}
 /** Every local style with its native values. */
 async function localStyles() {
   const data = [];
-  for (const kind of Object.keys(STYLE_PROPS)) {
-    const styles = await figma['getLocal' + { PAINT: 'Paint', TEXT: 'Text', EFFECT: 'Effect', GRID: 'Grid' }[kind] + 'StylesAsync']();
-    for (const style of styles) {
-      const entry = { id: style.id, type: style.type };
-      for (const prop of STYLE_PROPS[kind]) entry[prop] = style[prop];
-      data.push(entry);
-    }
-  }
+  for (const kind of Object.keys(STYLE_PROPS)) data.push(...(await stylesOf(kind)).map(styleInfo));
   return data;
 }
 async function localVariables() { return { collections: (await figma.variables.getLocalVariableCollectionsAsync()).map(collectionInfo), variables: (await figma.variables.getLocalVariablesAsync()).map(variableInfo) }; }
@@ -537,7 +678,7 @@ async function combine(command, context, factory) {
   const parent = command.parentId ? await parentNode(command.parentId, context) : nodes[0].parent;
   if (command.index !== undefined) assert(Number.isInteger(command.index) && command.index >= 0 && command.index <= parent.children.length, 'Invalid child index');
   // Figma has already moved the sources; a later failure is covered by the command's Undo boundary.
-  const result = figma[factory](nodes, parent, command.index);
+  const result = made(await change(nodes, context, () => figma[factory](nodes, parent, command.index)), 'node', context);
   await properties(result, command.props, context);
   return answer(remember(command.ref, result, context), command);
 }
@@ -603,17 +744,15 @@ async function operation(command, context) {
     case 'component.fromNode': {
       const target = await node(command.nodeId, context);
       assert(!['DOCUMENT', 'PAGE', 'COMPONENT', 'COMPONENT_SET'].includes(target.type), 'Choose a scene node that is not already a component');
-      return brief(remember(command.ref, figma.createComponentFromNode(target), context));
+      return brief(remember(command.ref, made(await change(target, context, () => figma.createComponentFromNode(target)), 'node', context), context));
     }
     case 'node.update': {
       const target = await node(command.nodeId, context);
       assert(target.type !== 'DOCUMENT' && target.type !== 'PAGE', 'Use page commands for pages');
       if (command.parentId) {
         const parent = await parentNode(command.parentId, context);
-        if (command.index !== undefined) {
-          assert(Number.isInteger(command.index) && command.index >= 0 && command.index <= parent.children.length, 'Invalid child index');
-          parent.insertChild(command.index, target);
-        } else parent.appendChild(target);
+        if (command.index !== undefined) assert(Number.isInteger(command.index) && command.index >= 0 && command.index <= parent.children.length, 'Invalid child index');
+        await change(target, context, () => command.index === undefined ? parent.appendChild(target) : parent.insertChild(command.index, target));
       } else assert(command.index === undefined, 'index requires parentId');
       await properties(target, command.props, context);
       return brief(target);
@@ -622,12 +761,12 @@ async function operation(command, context) {
       assert(command.confirm === true, 'node.delete requires confirm: true');
       const target = await node(command.nodeId, context);
       assert(!['DOCUMENT', 'PAGE'].includes(target.type), 'Cannot delete a document or page');
-      const result = await brief(target); target.remove(); return result;
+      const result = await brief(target); await change(target, context, () => target.remove()); return result;
     }
     case 'node.clone': {
       const original = await node(command.nodeId, context);
       assert('clone' in original && !['DOCUMENT', 'PAGE'].includes(original.type), 'Cannot clone this node');
-      const clone = original.clone();
+      const clone = made(original.clone(), 'node', context);
       try {
         if (command.parentId) (await parentNode(command.parentId, context)).appendChild(clone);
         await properties(clone, command.props, context);
@@ -637,7 +776,7 @@ async function operation(command, context) {
     case 'component.instance': {
       const component = await node(command.componentId, context);
       assert(component.type === 'COMPONENT', 'Expected a COMPONENT');
-      const instance = component.createInstance();
+      const instance = made(component.createInstance(), 'node', context);
       try {
         (command.parentId ? await parentNode(command.parentId, context) : figma.currentPage).appendChild(instance);
         await properties(instance, command.props, context);
@@ -653,27 +792,26 @@ async function operation(command, context) {
       }
       assert(new Set(components.map(c => c.id)).size === components.length, 'Duplicate components');
       const parent = command.parentId ? await parentNode(command.parentId, context) : figma.currentPage;
-      const set = figma.combineAsVariants(components, parent);
+      const set = made(await change(components, context, () => figma.combineAsVariants(components, parent)), 'node', context);
       await properties(set, command.props, context);
       return brief(remember(command.ref, set, context));
     }
     case 'component.property': {
       const component = await node(command.nodeId, context);
       assert(['COMPONENT', 'COMPONENT_SET'].includes(component.type), 'Expected component or component set');
-      const propertyName = component.addComponentProperty(required(command.name, 'name'), command.type, command.defaultValue);
+      const propertyName = await change(component, context, () => component.addComponentProperty(required(command.name, 'name'), command.type, command.defaultValue));
       return Object.assign(await brief(component), { propertyName });
     }
     case 'instance.properties': {
       const instance = await node(command.nodeId, context);
       assert(instance.type === 'INSTANCE', 'Expected instance');
-      instance.setProperties(command.properties); return brief(instance);
+      await change(instance, context, () => instance.setProperties(command.properties)); return brief(instance);
     }
     case 'style.upsert': {
       required(command.name, 'name');
-      const label = { PAINT: 'Paint', TEXT: 'Text', EFFECT: 'Effect', GRID: 'Grid' }[command.kind];
-      const matches = (await figma['getLocal' + label + 'StylesAsync']()).filter(s => s.name === command.name);
+      const matches = (await stylesOf(command.kind)).filter(s => s.name === command.name);
       assert(matches.length <= 1, 'Ambiguous style name: ' + command.name);
-      const style = matches[0] || figma['create' + label + 'Style']();
+      const style = matches[0] || made(figma['create' + STYLE_LABELS[command.kind] + 'Style'](), 'style', context);
       try {
         await properties(style, Object.assign({}, command.props || {}, { name: command.name }), context);
         remember(command.ref, style, context); return { id: style.id };
@@ -684,9 +822,9 @@ async function operation(command, context) {
       // Starter-compatible default: use the collection's single existing mode.
       const matches = (await figma.variables.getLocalVariableCollectionsAsync()).filter(c => c.name === command.name);
       assert(matches.length <= 1, 'Ambiguous collection name');
-      const collection = matches[0] || figma.variables.createVariableCollection(command.name);
+      const collection = matches[0] || made(figma.variables.createVariableCollection(command.name), 'collection', context);
       try {
-        if (command.modeName) collection.renameMode(collection.defaultModeId, required(command.modeName, 'modeName'));
+        if (command.modeName) await change(collection, context, () => collection.renameMode(collection.defaultModeId, required(command.modeName, 'modeName')));
         remember(command.ref, collection, context); return { id: collection.id };
       } catch (error) { if (!matches.length) collection.remove(); throw error; }
     }
@@ -697,7 +835,7 @@ async function operation(command, context) {
       const matches = (await figma.variables.getLocalVariablesAsync()).filter(v => v.variableCollectionId === collection.id && v.name === command.name);
       assert(matches.length <= 1, 'Ambiguous variable name');
       assert(!matches.length || matches[0].resolvedType === command.type, 'Existing variable has another type');
-      const variable = matches[0] || figma.variables.createVariable(command.name, collection, command.type);
+      const variable = matches[0] || made(figma.variables.createVariable(command.name, collection, command.type), 'variable', context);
       try {
         let value = command.value;
         if (value && typeof value === 'object' && value.alias) {
@@ -707,8 +845,8 @@ async function operation(command, context) {
         } else if (command.type === 'COLOR') value = color(value);
         const modeId = command.modeId || collection.defaultModeId;
         assert(collection.modes.some(m => m.modeId === modeId), 'Mode not found');
-        variable.setValueForMode(modeId, value);
-        if (command.scopes) variable.scopes = command.scopes;
+        await change(variable, context, () => variable.setValueForMode(modeId, value));
+        if (command.scopes) await change(variable, context, () => { variable.scopes = command.scopes; });
         remember(command.ref, variable, context); return { id: variable.id };
       } catch (error) { if (!matches.length) variable.remove(); throw error; }
     }
@@ -719,21 +857,21 @@ async function operation(command, context) {
         const values = target[command.field];
         const index = command.index === undefined ? 0 : command.index;
         assert(Array.isArray(values) && Number.isInteger(index) && values[index] && values[index].type === 'SOLID', 'Binding requires a solid paint');
-        target[command.field] = values.map((p, i) => i === index ? figma.variables.setBoundVariableForPaint(p, 'color', variable) : p);
+        await change(target, context, () => { target[command.field] = values.map((p, i) => i === index ? figma.variables.setBoundVariableForPaint(p, 'color', variable) : p); });
       } else {
         if (target.type === 'TEXT') await loadFonts(target);
-        target.setBoundVariable(required(command.field, 'field'), variable);
+        await change(target, context, () => target.setBoundVariable(required(command.field, 'field'), variable));
       }
       return brief(target);
     }
     case 'page.create': {
-      const page = figma.createPage();
-      try { page.name = required(command.name, 'name'); await figma.setCurrentPageAsync(page); return await brief(remember(command.ref, page, context)); }
+      const page = made(figma.createPage(), 'node', context);
+      try { page.name = required(command.name, 'name'); await openPage(page, context); return await brief(remember(command.ref, page, context)); }
       catch (error) { page.remove(); throw error; }
     }
     case 'page.set': {
       const page = await node(command.nodeId, context); assert(page.type === 'PAGE', 'Expected page');
-      await figma.setCurrentPageAsync(page); return brief(page);
+      await openPage(page, context); return brief(page);
     }
     case 'selection.set': {
       const nodes = [];
@@ -747,7 +885,8 @@ async function operation(command, context) {
     case 'node.ungroup': {
       const target = await loadedNode(command.nodeId, context);
       assert('children' in target && !['DOCUMENT', 'PAGE', 'COMPONENT', 'COMPONENT_SET', 'INSTANCE'].includes(target.type), 'Ungroup a GROUP, FRAME or BOOLEAN_OPERATION');
-      const { id: groupId } = target, children = figma.ungroup(target);
+      const { id: groupId } = target, children = await change(target, context, () => figma.ungroup(target));
+      if (context.before && context.before.get(groupId).made) for (const child of children) made(child, 'node', context); // Until now they went with it.
       return command.return === 'node' ? answers(children, command) : { id: groupId, childIds: children.map(n => n.id) };
     }
     case 'text.range': {
@@ -763,10 +902,11 @@ async function operation(command, context) {
         const style = await loadTextStyle(range.textStyleId, context);
         for (const key of keys) {
           const setter = 'setRange' + key[0].toUpperCase() + key.slice(1);
-          if (key.endsWith('StyleId')) await target[setter + 'Async'](start, end, styleId(range[key], context));
+          if (key.endsWith('StyleId')) await change(target, context, () => target[setter + 'Async'](start, end, styleId(range[key], context)));
           else if (!style || !FONT_PROPS.includes(key) || !holds(style, key, range[key])) { // As in properties(): the style stays linked.
             if (key === 'fontName') await figma.loadFontAsync(range[key]);
-            target[setter](start, end, key === 'fills' ? await nativePaints(range[key], context) : range[key]);
+            const value = key === 'fills' ? await nativePaints(range[key], context) : range[key];
+            await change(target, context, () => target[setter](start, end, value));
           }
         }
       }
@@ -774,7 +914,7 @@ async function operation(command, context) {
     }
     case 'svg.create': {
       required(command.svg, 'svg', 1000000);
-      const svg = figma.createNodeFromSvg(command.svg);
+      const svg = made(figma.createNodeFromSvg(command.svg), 'node', context);
       try {
         if (command.parentId) (await parentNode(command.parentId, context)).appendChild(svg);
         await properties(svg, command.props, context);
@@ -958,17 +1098,28 @@ function validate(commands) {
 async function execute(command) {
   const context = { refs: Object.create(null), bytes: 0 };
   const results = [], commands = command && command.op === 'batch' ? command.commands : [command];
-  try { validate(commands); }
+  try {
+    validate(commands);
+    if (![undefined, true, false].includes(command.atomic)) throw Object.assign(new Error('atomic: needs true or false'), { field: 'atomic' });
+  }
   catch (error) { return { ok: false, error: error.message, failedIndex: error.failedIndex, field: error.field, mayHaveChanges: false }; }
   const mutating = commands.some(c => !READ_OPS.has(c.op));
+  const atomic = mutating && (command.atomic === undefined ? ATOMIC_DEFAULT : command.atomic);
   let index = 0;
+  if (atomic) context.before = await record(commands);
   try {
     if (mutating) figma.commitUndo();
     for (; index < commands.length; index++) results.push(await operation(commands[index], context));
     return { ok: true, data: command.op === 'batch' ? results : results[0], refs: context.refs };
   } catch (error) {
-    return { ok: false, error: error && error.message ? error.message : String(error), failedIndex: index, completed: results, refs: context.refs, mayHaveChanges: mutating, recovery: mutating ? 'Batch stopped. Inspect the document before retrying. Figma Undo can revert the command.' : undefined };
-  } finally { if (mutating) figma.commitUndo(); }
+    const failure = { ok: false, error: error && error.message ? error.message : String(error), failedIndex: index };
+    if (atomic) {
+      const leftovers = await rollback(context);
+      // After a rollback the IDs of what the batch made lead nowhere, so none are given.
+      return Object.assign(failure, leftovers.length ? { completed: results, refs: context.refs, rolledBack: false, leftovers, mayHaveChanges: true } : { completed: [], refs: {}, rolledBack: true, mayHaveChanges: false });
+    }
+    return Object.assign(failure, { completed: results, refs: context.refs, mayHaveChanges: mutating, recovery: mutating ? 'Batch stopped. Inspect the document before retrying. Figma Undo can revert the command.' : undefined });
+  } finally { if (mutating && !context.undone) figma.commitUndo(); }
 }
 
 figma.showUI(__uiFiles__.main, { width: 360, height: 460, themeColors: true });

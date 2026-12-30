@@ -6,6 +6,7 @@
 import vm from 'node:vm';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { isUint8Array } from 'node:util/types';
 
 const FONTS = {
@@ -105,11 +106,11 @@ function guard(members, label) {
   return new Proxy(members, { get(target, key) { return typeof key === 'symbol' || key === 'then' || key in target ? target[key] : fail(`fake-figma: ${label}.${key} is not modelled`); } });
 }
 
-function build({ dynamicPage = true } = {}) {
+function build({ dynamicPage = true, undo = 'works' } = {}) {
   const mixed = Symbol('figma.mixed');
   const messages = [], answers = new Map(), handlers = new Map(), handles = new Map();
   const loadedFonts = new Set(), loadedPages = new Set(['0:1']), images = new Map(), storage = new Map();
-  let items = new Map(), committed, current = '0:1', sequence = 0, shown = false;
+  let items = new Map(), history = [], current = '0:1', sequence = 0, shown = false;
 
   // --- document store: plain states by id; handles are proxies that look the state up on every access ---
   const nextId = (prefix = '1:', suffix = '') => { let id; do id = prefix + ++sequence + suffix; while (items.has(id)); return id; };
@@ -585,9 +586,15 @@ function build({ dynamicPage = true } = {}) {
       if (!['selectionchange', 'currentpagechange'].includes(event)) fail('fake-figma: event is not modelled: ' + event);
       handlers.set(event, [...(handlers.get(event) || []), handler]);
     },
-    commitUndo() { committed = copyItems(items); },
-    // Follows the typings: "Reverts to the last `commitUndo()` state". Calling it again changes nothing more.
-    triggerUndo() { items = copyItems(committed); if (!items.has(current)) current = live('0:0').children[0]; },
+    commitUndo() { if (pending()) history.push(copyItems(items)); },
+    // The typings say only "Reverts to the last `commitUndo()` state"; the other modes are what a live Figma might do instead.
+    triggerUndo() {
+      if (undo === 'nothing') return;
+      if (undo === 'partial') return dropCreated(history.at(-1));
+      if (undo === 'previous' && !pending() && history.length > 1) history.pop();
+      items = copyItems(history.at(-1));
+      if (!items.has(current)) current = live('0:0').children[0];
+    },
     async getNodeByIdAsync(id) { return items.has(id) && KINDS[live(id).kind].family === 'node' ? handle(id) : null; },
     async getStyleByIdAsync(id) { return items.has(id) && KINDS[live(id).kind].family === 'style' ? handle(id) : null; },
     async setCurrentPageAsync(page) { current = stateOf(page, 'PAGE').id; loadedPages.add(current); emit('currentpagechange'); },
@@ -673,6 +680,19 @@ function build({ dynamicPage = true } = {}) {
   Object.defineProperty(members, 'currentPage', { get: () => handle(current), set() { fail('in set_currentPage: Cannot call with documentAccess: dynamic-page. Use figma.setCurrentPageAsync instead.'); } });
   const figma = guard(members, 'figma');
   const copyItems = source => new Map([...source].map(([id, state]) => [id, copy(state)]));
+  /** The document as data: without the selection, which is view state, and the cached boxes. Key order says nothing, so compare with deepEqual. */
+  const content = source => new Map([...source].map(([id, { box: _box, selection: _selection, ...state }]) => [id, copy(state)]));
+  const pending = () => !isDeepStrictEqual(content(items), content(history.at(-1)));
+  /** Undo that removes what is new and leaves the rest as it is now; older nodes inside a new one move up to where it was. */
+  function dropCreated(last) {
+    const old = state => last.has(state.id);
+    for (const state of [...items.values()]) if (old(state) && state.parent && !old(live(state.parent))) { // Not detach(): an emptied group would go, and home with it.
+      const { children } = live(state.parent), home = ancestor(state, old);
+      children.splice(children.indexOf(state.id), 1); place(state, home);
+    }
+    for (const state of [...items.values()]) if (!old(state) && items.has(state.id)) drop(state);
+    if (!items.has(current)) current = live('0:0').children[0];
+  }
 
   // The panel side: `send` delivers a message to the plugin; `answer` replies to every plugin message of one type.
   const ui = {
@@ -727,16 +747,20 @@ function build({ dynamicPage = true } = {}) {
     const name = node => { if (node.mainComponent && !items.has(node.mainComponent.id)) add('COMPONENT', { name: node.mainComponent.name }, node.mainComponent.id); (node.children || []).forEach(name); };
     name(raw);
     for (const instance of byKind('INSTANCE')) if (instance.main !== null && !items.has(instance.main)) instance.main = undefined;
-    committed = copyItems(items);
+    history = [copyItems(items)];
   }
 
-  committed = copyItems(items);
-  return { fake: { figma, messages, ui }, restore };
+  history = [copyItems(items)];
+  return { fake: { figma, messages, ui, document: () => content(items) }, restore };
 }
 
 /**
  * options.dynamicPage (default true): false lifts the two dynamic-page refusals, a synchronous mainComponent read
  * and the children of a page that was not loaded.
+ * options.undo: what figma.triggerUndo() does. 'works' (default) goes back to the last commitUndo(); 'nothing' changes nothing;
+ * 'partial' removes what was created and leaves the changed and deleted as they are; 'previous' is 'works', but with nothing
+ * to take back since the last commit it takes back the step before it, which would be the person's own.
+ * fake.document() gives the whole document as data, to compare before and after.
  */
 export function createFake(options) { return build(options).fake; }
 

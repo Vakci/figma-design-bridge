@@ -32,6 +32,13 @@ test('the answer to the starter batch: at most 8% of 0.2.0', async t => {
 
 test('the starter batch itself, written without indentation', () => { within('request', bytes(JSON.stringify(starter)), 6100); });
 
+test('the answer to a starter batch that was taken back: at most 400 bytes', async t => {
+  const { run } = loadPlugin(createFake()), commands = [...starter.commands.slice(0, -1), { op: 'selection.set', nodeIds: ['1:9999'] }];
+  const result = await run({ ...starter, atomic: true, commands });
+  assert.equal(result.rolledBack, true); assert.equal(result.failedIndex, commands.length - 1);
+  t.diagnostic(bytes(JSON.stringify(result)) + ' bytes'); within('answer', bytes(JSON.stringify(result)), 400);
+});
+
 test('get of the starter screen: at most 25% of 0.2.0 and 400 bytes per node', async t => {
   const out = await printed(t, fromRaw(screen, { handoff }), 'get', screen.id), count = node => 1 + (node.children || []).reduce((sum, child) => sum + count(child), 0);
   const nodes = count(JSON.parse(out));
