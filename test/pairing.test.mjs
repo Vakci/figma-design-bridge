@@ -333,7 +333,7 @@ test('service restart during a command: /result gets 409, the panel reconnects a
   assert.equal(panel.element('connect').disabled, false); assert.equal(panel.element('connect').textContent, 'Disconnect');
 });
 
-test('a delivered command whose plugin vanished: 409 before commandTimeout; after it connect succeeds and result shows unknown', async t => {
+test('a delivered command whose plugin vanished: only a takeover after commandTimeout replaces it, and result shows unknown', async t => {
   const bridge = await setup(t, { commandTimeout: 150 });
   await bridge.connect(A, 'One');
   const command = bridge.call('/command', { op: 'node.create' }, { target: 'aaaaaa' });
@@ -342,7 +342,9 @@ test('a delivered command whose plugin vanished: 409 before commandTimeout; afte
   assert.equal((await bridge.connect(B, 'Two', { takeover: true })).code, 409);
   assert.equal((await command).code, 504);
   assert.equal((await bridge.call('/result/' + id)).pending, true);
-  assert.equal((await bridge.connect(B, 'Two')).code, 200);
+  const refusal = await bridge.connect(B, 'Two');
+  assert.equal(refusal.code, 409); assert.equal(refusal.document, 'One');
+  assert.equal((await bridge.connect(B, 'Two', { takeover: true })).code, 200);
   assert.deepEqual((await bridge.cli('result', id)).json, { id, result: { ok: false, outcome: 'unknown' } });
   assert.equal((await bridge.call('/result', { clientId: A, id, result: { ok: true } })).code, 409);
   assert.equal((await bridge.status()).pending, null);
@@ -459,6 +461,46 @@ test('"Use this document" is refused while a command runs and works after its ti
   second.press('takeover');
   await until(second.connected, 'takeover');
   assert.equal((await bridge.status()).client.document, 'Two');
+});
+
+/** The first panel holds a command past its deadline; its plugin reports when `finish` is called. */
+async function expiredCommand(t) {
+  let finish;
+  const bridge = await setup(t, { commandTimeout: 100 });
+  const first = openPanel(t, { bridge, document: 'One', plugin: (message, receive) => { if (message.type === 'command') finish = () => receive({ type: 'result', id: message.id, result: { ok: true, data: 7 } }); } });
+  first.settings();
+  await until(first.connected, 'first connection');
+  const { id, code } = await bridge.call('/command', { op: 'node.create' }, { target: first.target });
+  assert.equal(code, 504);
+  return { bridge, first, id, finish };
+}
+
+test('a panel opened after the timeout of a command waits, and the late result is still accepted', async t => {
+  const { bridge, id, finish } = await expiredCommand(t);
+  const fresh = openPanel(t, { bridge, document: 'Two' });
+  fresh.settings();
+  await until(() => fresh.delays.length || fresh.connected(), 'answer to the first attempt');
+  assert.equal(fresh.count('/connect'), 1); assert.equal(fresh.connected(), false);
+  assert.match(fresh.text(), /Another document is connected\nConnected: One/);
+  assert.equal(fresh.element('takeover').hidden, false);
+  assert.equal(await fresh.tick(), 5000);
+  await until(() => /has not finished yet/.test(fresh.text()), 'reason');
+  finish();
+  await until(async () => !(await bridge.status()).pending, 'result');
+  assert.deepEqual((await bridge.call('/result/' + id)).result, { ok: true, data: 7 });
+  assert.equal((await bridge.status()).client.document, 'One');
+});
+
+test('a panel opened after the timeout of a command replaces it by its button, and the outcome is unknown', async t => {
+  const { bridge, id } = await expiredCommand(t);
+  const fresh = openPanel(t, { bridge, document: 'Two' });
+  fresh.settings();
+  await until(() => !fresh.element('takeover').hidden || fresh.connected(), 'answer to the first attempt');
+  assert.equal(fresh.connected(), false);
+  fresh.press('takeover');
+  await until(fresh.connected, 'takeover');
+  assert.equal((await bridge.status()).client.document, 'Two');
+  assert.deepEqual((await bridge.call('/result/' + id)).result, { ok: false, outcome: 'unknown' });
 });
 
 test('while Figma holds a command the panel says so, also after its buttons are pressed', async t => {

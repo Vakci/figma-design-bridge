@@ -95,7 +95,8 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
       if (req.method === 'POST' && url.pathname === '/connect') {
         const info = await body(req);
         if (typeof info.clientId !== 'string' || info.clientId.length > 100 || !info.clientId) throw new Error('Missing clientId');
-        if (client && client.clientId !== info.clientId && active()) {
+        // An expired command may still report, so only a click in the new panel (takeover) gives up on it.
+        if (client && client.clientId !== info.clientId && (active() || job)) {
           if (job && !job.expired) return reply(res, 409, { error: 'Another Figma document is running a command. Try again when it finishes.', document: client.document });
           if (info.takeover !== true) return reply(res, 409, { error: 'Another Figma document is connected', document: client.document });
         }
