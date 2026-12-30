@@ -9,8 +9,9 @@ const STYLE_PROPS = {
   EFFECT: ['name', 'description', 'effects'],
   GRID: ['name', 'description', 'layoutGrids']
 };
+const MAX_BYTES = 5000000; // Of one image, and of all `data` in one answer: as base64 it has to fit the 8 MiB body of a request.
 const FACTORIES = { FRAME: 'createFrame', RECTANGLE: 'createRectangle', ELLIPSE: 'createEllipse', TEXT: 'createText', COMPONENT: 'createComponent', LINE: 'createLine', VECTOR: 'createVector', SECTION: 'createSection' };
-const READ_OPS = new Set(['context', 'document', 'selection', 'get', 'tree', 'find', 'styles', 'variables', 'fonts', 'export', 'handoff']);
+const READ_OPS = new Set(['context', 'document', 'selection', 'get', 'tree', 'find', 'styles', 'variables', 'fonts', 'export', 'image.get', 'handoff']);
 NODE_PROPS.add('componentPropertyReferences');
 NODE_PROPS.add('isExposedInstance');
 // A compact read leaves out a property that equals its entry here. '*' covers the types without their own entry.
@@ -45,7 +46,7 @@ const FIELDS = new Set([...NODE_INPUT, 'parentId', 'component', 'componentProper
 const MADE = { parentId: 'id?', props: 'props', ref: 'ref' }, COMBINED = Object.assign({ nodeIds: 1 }, MADE);
 const OPERATIONS = {
   context: {}, document: {}, selection: {}, styles: {}, variables: {}, fonts: { query: 'text' }, tree: { nodeId: 'id?' }, find: { in: 'id?', component: 'id?' },
-  get: { nodeId: 'id' }, export: { nodeId: 'id' }, handoff: { nodeId: 'id' },
+  get: { nodeId: 'id' }, export: { nodeId: 'id' }, 'image.get': { nodeId: 'id' }, handoff: { nodeId: 'id' },
   'node.create': { parentId: 'id?', ref: 'node' },
   'node.update': { nodeId: 'id', parentId: 'id?', props: 'props' },
   'node.delete': { nodeId: 'id', confirm: [true] },
@@ -53,7 +54,7 @@ const OPERATIONS = {
   'node.group': COMBINED, 'node.flatten': COMBINED,
   'node.boolean': Object.assign({}, COMBINED, { nodeIds: 2, operation: ['UNION', 'SUBTRACT', 'INTERSECT', 'EXCLUDE'] }),
   'node.ungroup': { nodeId: 'id' },
-  'image.create': Object.assign({ bytes: 'value' }, MADE),
+  'image.create': Object.assign({ data: 'image' }, MADE),
   'svg.create': Object.assign({ svg: 'text' }, MADE),
   'text.range': { nodeId: 'id', ranges: 'ranges' },
   'component.fromNode': { nodeId: 'id', ref: 'ref' },
@@ -115,10 +116,27 @@ function color(value) {
   assert(HEX.test(value), 'Use #RRGGBB or #RRGGBBAA');
   return { r: parseInt(value.slice(1, 3), 16) / 255, g: parseInt(value.slice(3, 5), 16) / 255, b: parseInt(value.slice(5, 7), 16) / 255, a: value.length === 9 ? parseInt(value.slice(7, 9), 16) / 255 : 1 };
 }
-/** A paint as Figma takes it. Accepts what compactPaint() returns, a bare variable ID or $ref, and native paints. */
+/** Bytes for the answer, as base64. Fails while the answer can still be delivered. */
+function encoded(bytes, context) {
+  context.bytes += bytes.length;
+  assert(context.bytes <= MAX_BYTES, 'The answer would carry ' + context.bytes + ' bytes of images, over the limit of ' + MAX_BYTES + '. Export fewer nodes per command, or smaller ones: a smaller frame, a lower scale or max, or JPG');
+  return figma.base64Encode(bytes);
+}
+/** The hash of a new image from base64. */
+function imageHash(data) {
+  const bytes = figma.base64Decode(data);
+  assert(bytes.length <= MAX_BYTES, 'The image has ' + bytes.length + ' bytes, over the limit of ' + MAX_BYTES);
+  return figma.createImage(bytes).hash;
+}
+/** A paint as Figma takes it. Accepts what compactPaint() returns, a bare variable ID or $ref, an image as `data`, and native paints. */
 async function nativePaint(value, context) {
   if (typeof value === 'string') value = value[0] === '#' ? { color: value } : { var: value };
   if (value.type !== undefined && value.type !== 'SOLID') {
+    if (value.type === 'IMAGE' && value.data !== undefined) {
+      const image = Object.assign({ scaleMode: 'FILL' }, value, { imageHash: imageHash(value.data) });
+      delete image.data;
+      return image;
+    }
     if (!Array.isArray(value.gradientStops)) return value;
     const gradientStops = [];
     for (const item of value.gradientStops) {
@@ -579,10 +597,7 @@ async function operation(command, context) {
     }
     case 'node.create': return brief(await create(command, context));
     case 'image.create': {
-      assert(Array.isArray(command.bytes) && command.bytes.length > 0 && command.bytes.length <= 1500000, 'Image must contain 1–1500000 bytes');
-      assert(command.bytes.every(b => Number.isInteger(b) && b >= 0 && b <= 255), 'Invalid image bytes');
-      const image = figma.createImage(new Uint8Array(command.bytes));
-      const props = Object.assign({}, command.props || {}, { fills: [{ type: 'IMAGE', imageHash: image.hash, scaleMode: 'FILL' }] });
+      const props = Object.assign({}, command.props || {}, { fills: [{ type: 'IMAGE', data: command.data, scaleMode: command.scaleMode || 'FILL' }] });
       return brief(await create({ kind: 'RECTANGLE', parentId: command.parentId, ref: command.ref, props }, context));
     }
     case 'component.fromNode': {
@@ -768,13 +783,29 @@ async function operation(command, context) {
     }
     case 'export': {
       const target = await loadedNode(command.nodeId, context);
-      assert(['PNG', 'SVG'].includes(command.format || 'PNG'), 'Only PNG and SVG supported');
-      const scale = command.scale === undefined ? 1 : command.scale;
+      const { format = 'PNG', scale = 1, max } = command, options = { format };
+      assert(['PNG', 'JPG', 'SVG', 'PDF'].includes(format), 'format must be PNG, JPG, SVG or PDF');
       assert(Number.isFinite(scale) && scale >= 0.1 && scale <= 4, 'scale must be 0.1–4');
-      const options = command.format === 'SVG' ? { format: 'SVG' } : { format: 'PNG', constraint: { type: 'SCALE', value: scale } };
-      const bytes = await target.exportAsync(options);
-      assert(bytes.length <= 1500000, 'Export too large for bridge; export a smaller frame or lower scale');
-      return { format: options.format, bytes: Array.from(bytes) };
+      assert(max === undefined || Number.isFinite(max) && max >= 1, 'max must be a number of pixels, at least 1');
+      assert(max === undefined || command.scale === undefined, 'Give scale or max, not both');
+      if (format === 'PNG' || format === 'JPG') options.constraint = { type: 'SCALE', value: scale };
+      else assert(max === undefined && command.scale === undefined, 'scale and max work only for PNG and JPG');
+      if (max !== undefined) {
+        assert('width' in target, 'max needs the size of a node and a page has none; export a frame');
+        // What gets exported is the rendered area: rotated, with shadows and with content outside the frame. Sections and hidden nodes have none.
+        const { width, height } = 'absoluteRenderBounds' in target && target.absoluteRenderBounds || target;
+        if (Math.max(width, height) > max) options.constraint = { type: width >= height ? 'WIDTH' : 'HEIGHT', value: max };
+      }
+      return { format, data: encoded(await target.exportAsync(options), context) };
+    }
+    case 'image.get': {
+      const target = await loadedNode(command.nodeId, context), fills = Array.isArray(target.fills) ? target.fills : [];
+      const index = command.index === undefined ? fills.findIndex(paint => paint.type === 'IMAGE') : command.index, paint = fills[index];
+      assert(paint || command.index !== undefined, target.id + ' has no image fill');
+      assert(paint && paint.type === 'IMAGE', 'fills[' + index + '] of ' + target.id + ' is not an image');
+      const image = paint.imageHash && figma.getImageByHash(paint.imageHash);
+      assert(image, 'The image in fills[' + index + '] of ' + target.id + ' is not available in this document');
+      return { hash: paint.imageHash, data: encoded(await image.getBytesAsync(), context) };
     }
     default: throw new Error('Unknown operation: ' + command.op);
   }
@@ -825,12 +856,14 @@ function validate(commands) {
     if (typeof value.color === 'string') check(HEX.test(value.color), field, value.color, '"#RRGGBB" or "#RRGGBBAA"');
     if (value.var !== undefined) reference(value.var, field, 'a variable ID or $ref in "var"');
   };
+  const image = (value, field) => check(typeof value === 'string' && value, field, value, 'an image as base64; in a file for design-bridge run, give its path in "file" instead');
   const paint = (value, field) => {
     const needed = '"#RRGGBB", "#RRGGBBAA", a variable ID, a $ref, or an object with color, var or type';
     if (typeof value === 'string' && /^(\$|VariableID:)/.test(value)) return reference(value, field);
     if (typeof value === 'string') return check(HEX.test(value), field, value, needed);
     check(isObject(value) && (value.color !== undefined || value.var !== undefined || value.type !== undefined), field, value, needed);
     if (value.type === undefined || value.type === 'SOLID') hexOrVariable(value, field);
+    else if (value.type === 'IMAGE' && value.data !== undefined) image(value.data, field + '.data');
     else if (Array.isArray(value.gradientStops)) value.gradientStops.forEach((stop, i) => { if (isObject(stop)) hexOrVariable(stop, field + '.gradientStops[' + i + ']'); });
   };
   const paints = (value, field) => {
@@ -885,7 +918,7 @@ function validate(commands) {
     'id|null': (value, field) => { if (value !== null) reference(value, field, 'a variable ID, a $ref, or null to unbind'); },
     text: (value, field) => check(typeof value === 'string' && value, field, value, 'a nonempty string'),
     object: (value, field) => check(isObject(value), field, value, 'an object'),
-    value: (value, field) => check(value !== undefined, field, value, 'a value'),
+    image,
     props: (value, field, { op, kind }) => props(op === 'image.create' && value ? Object.assign({}, value, { fills: [] }) : value, op === 'style.upsert' ? new Set(STYLE_PROPS[kind]) : NODE_INPUT, field), // The image replaces fills.
     ref: define,
     node: (_value, _field, command) => nodeSpec(command, ''),
@@ -923,7 +956,7 @@ function validate(commands) {
   }
 }
 async function execute(command) {
-  const context = { refs: Object.create(null) };
+  const context = { refs: Object.create(null), bytes: 0 };
   const results = [], commands = command && command.op === 'batch' ? command.commands : [command];
   try { validate(commands); }
   catch (error) { return { ok: false, error: error.message, failedIndex: error.failedIndex, field: error.field, mayHaveChanges: false }; }
@@ -948,6 +981,7 @@ function connectionKey() {
 }
 let busy = false;
 const completed = new Map();
+let large; // ID of the one result over 1 MB that is kept.
 function sendContext() {
   figma.ui.postMessage({ type: 'context', document: figma.root.name, page: figma.currentPage.name, selection: figma.currentPage.selection.length });
 }
@@ -963,6 +997,11 @@ figma.ui.onmessage = async message => {
     busy = true;
     try {
       const result = await execute(message.command);
+      if (JSON.stringify(result).length > 1000000) {
+        // The ID stays, so that its command cannot run a second time.
+        if (completed.has(large)) completed.set(large, { ok: false, error: 'This answer was over 1 MB and is no longer kept. The command ran; inspect the document before repeating it.' });
+        large = message.id;
+      }
       completed.set(message.id, result);
       if (completed.size > 20) completed.delete(completed.keys().next().value);
       figma.ui.postMessage({ type: 'result', id: message.id, result });

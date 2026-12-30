@@ -288,7 +288,7 @@ test('501 nodes are refused at the operation that crosses the limit, 500 are mad
   const many = count => ({ op: 'node.create', kind: 'FRAME', children: Array.from({ length: count - 1 }, () => ({ kind: 'RECTANGLE' })) });
   const { failedIndex, error } = await refused([many(300), many(201)]);
   assert.equal(failedIndex, 1); assert.match(error, /500/);
-  assert.equal((await refused([many(500), { op: 'image.create', bytes: [137, 80, 78, 71] }])).field, 'op');
+  assert.equal((await refused([many(500), { op: 'image.create', data: 'iVBORw==' }])).field, 'op');
   const { ok, error: none } = await open().run(batch(many(300), many(200)));
   assert.equal(ok, true, none);
 });
@@ -303,5 +303,5 @@ test('validation knows exactly the operations the plugin runs, and passes what w
   ];
   for (const commands of [starter.commands, json('fixtures/starter-batch-0.2.0.json').commands, helpers]) evaluate('validate')(JSON.parse(JSON.stringify(commands)));
   // Falsy optional fields and a field the operation ignores have always been accepted.
-  evaluate('validate')([box('a', { parentId: null, props: null, children: [{ kind: 'FRAME', parentId: '$ignored' }] }), { op: 'image.create', bytes: [], props: { fills: 'ignored' } }, { op: 'node.update', nodeId: '$a', parentId: '', nodeid: 'x' }, { op: 'variable.bind', nodeId: '1:1', field: 'x', variableId: null }]);
+  evaluate('validate')([box('a', { parentId: null, props: null, children: [{ kind: 'FRAME', parentId: '$ignored' }] }), { op: 'image.create', data: 'iVBORw==', props: { fills: 'ignored' } }, { op: 'node.update', nodeId: '$a', parentId: '', nodeid: 'x' }, { op: 'variable.bind', nodeId: '1:1', field: 'x', variableId: null }]);
 });

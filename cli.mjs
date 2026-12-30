@@ -1,36 +1,40 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { dirname, extname, resolve } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { rotateOffline, start } from './bridge.mjs';
 import { createClient, targetOf } from './client.mjs';
-import { writeHandoff } from './handoff.mjs';
+import { imagesOf, writeHandoff } from './handoff.mjs';
+import { imageType, inlineFiles } from './inline.mjs';
 
 // Usage and description of each command. The help, the parser and the usage errors all read the usage.
 const COMMANDS = {
-  start: ['', 'run the bridge; keep it running'],
+  start: ['', 'run the bridge; keep it open'],
   rotate: ['', 'replace the connection key'],
-  status: ['[--wait s]', 'connected document, target, page, selection; --wait waits for the plugin (60 s)'],
+  status: ['[--wait s]', 'document, target, page, selection; --wait waits for the plugin (60 s)'],
   document: ['', 'target, pages and root nodes'],
   result: ['<request-id>', 'answer of an earlier run'],
-  tree: ['[id] [--depth n]', 'outline of a node or the current page, depth 3'],
-  find: ['[name] [--type T] [--text s] [--component id] [--in id] [--limit n]', 'nodes by part of the name (also --name) or text, on the current page or in a node'],
+  tree: ['[id] [--depth n]', 'outline of a node or the page, depth 3'],
+  find: ['[name] [--type T] [--text s] [--component id] [--in id] [--limit n]', 'nodes by part of the name or text, on the page or in a node'],
   get: ['<id> [--depth n] [--fields a,b] [--raw]', 'properties, depth 2; with --fields only those, depth 0'],
   selection: ['', 'the selected nodes'],
   styles: ['[name]', 'local styles'],
   variables: ['[name]', 'local variables'],
   fonts: ['<name>', 'font families'],
-  run: ['<file|-> [--out file]', 'send a JSON command or batch; - is stdin; --out saves the answer and prints a summary'],
-  export: ['<id> <file.png|file.svg>', 'save an image'],
-  handoff: ['<id> <new-directory>', 'save a design package for code']
+  run: ['<file|-> [--out file]', 'send JSON; - is stdin; --out saves the answer, prints a summary'],
+  export: ['<id> <file> [--scale n] [--max n]', 'as .png, .jpg, .svg or .pdf; --max: longer side, px'],
+  preview: ['<id> <file.png>', 'picture to check, at most 1568 px'],
+  image: ['<id> <file>', 'original of an image fill'],
+  handoff: ['<id> <new-directory> [--max-nodes n] [--assets]', 'design package for code']
 };
-const NO_TARGET = ['help', 'start', 'rotate', 'status', 'document', 'result'], NOT_JSON = ['help', 'start', 'rotate', 'tree', 'export'];
-const HELP = `design-bridge <command>: works on the document open in Figma, where the Design Bridge plugin must run.
-From tree on, every command needs --target <target from status>. Output is compact JSON, tree is text; --pretty indents JSON.
+const NO_TARGET = ['help', 'start', 'rotate', 'status', 'document', 'result'], NOT_JSON = ['help', 'start', 'rotate', 'tree', 'export', 'preview', 'image'];
+const FORMATS = { '.png': 'PNG', '.jpg': 'JPG', '.jpeg': 'JPG', '.svg': 'SVG', '.pdf': 'PDF' };
+const HELP = `design-bridge <command>: works on the document open in Figma while the Design Bridge plugin runs.
+From tree on, commands need --target <target from status>. Output is compact JSON (--pretty indents), text for tree.
 
 ${Object.entries(COMMANDS).map(([name, [usage, about]]) => `${name}${usage && ' ' + usage}: ${about}`).join('\n')}
 
@@ -41,7 +45,7 @@ const NEEDS_TARGET = 'Run design-bridge status and pass its target with --target
 function parse(action, args) {
   const usage = action === 'help' ? '' : COMMANDS[action][0], options = {}, places = usage.match(/<[^>]+>|\[[a-z]+\]/g) || [];
   const refuse = message => { throw new Error(`${message}. Usage: ${['design-bridge', action, usage].filter(Boolean).join(' ')}`); };
-  for (const [, name, value] of usage.matchAll(/--([a-z]+)( [^\]]+)?\]/g)) options[name] = { type: value ? 'string' : 'boolean' };
+  for (const [, name, value] of usage.matchAll(/--([a-z-]+)( [^\]]+)?\]/g)) options[name] = { type: value ? 'string' : 'boolean' };
   if (action === 'find') options.name = { type: 'string' };
   if (!NOT_JSON.includes(action)) options.pretty = { type: 'boolean' };
   if (!NO_TARGET.includes(action)) options.target = { type: 'string' };
@@ -56,7 +60,7 @@ function parse(action, args) {
   if (options.target && !values.target) throw new Error(NEEDS_TARGET);
   if (positionals.length > places.length) refuse('Unexpected argument ' + JSON.stringify(positionals[places.length]));
   if (positionals.length < places.filter(place => place[0] === '<').length) refuse('Missing ' + places[positionals.length]);
-  for (const name of ['wait', 'depth', 'limit']) {
+  for (const name of ['wait', 'depth', 'limit', 'scale', 'max', 'max-nodes']) {
     if (values[name] === undefined) continue;
     if (!/^\d+(\.\d+)?$/.test(values[name])) refuse(`--${name} takes a number`);
     values[name] = Number(values[name]);
@@ -145,6 +149,7 @@ async function dispatch(action, args, { dir, port, log, stdin }) {
       let command;
       try { command = JSON.parse(source.replace(/^\uFEFF/, '')); }
       catch (error) { throw new Error(`${first === '-' ? 'stdin' : first} is not valid JSON; nothing was sent. ${error.message}`); }
+      command = await inlineFiles(command, first === '-' ? '.' : dirname(resolve(first)));
       const answer = await send(command);
       if (out === undefined) print(answer);
       else {
@@ -155,14 +160,31 @@ async function dispatch(action, args, { dir, port, log, stdin }) {
       }
       return answer.ok ? 0 : 1;
     }
-    case 'export': {
-      const { bytes } = await read({ op: 'export', nodeId: first, format: /\.svg$/i.test(second) ? 'SVG' : 'PNG' });
-      log(await save(second, Buffer.from(bytes)));
+    case 'export': case 'preview': {
+      const format = FORMATS[extname(second).toLowerCase()], preview = action === 'preview';
+      if (preview ? format !== 'PNG' : !format) throw new Error(`${second}: ${action} needs a file name that ends in ${preview ? '.png' : '.png, .jpg, .svg or .pdf'}`);
+      const { data } = await read({ op: 'export', nodeId: first, format, ...(preview ? { max: 1568 } : options) });
+      log(await save(second, Buffer.from(data, 'base64')));
+      return 0;
+    }
+    case 'image': {
+      const { data } = await read({ op: 'image.get', nodeId: first }), bytes = Buffer.from(data, 'base64');
+      // The type is known only now, and a JPEG called .png misleads the next program.
+      const type = imageType(bytes), named = !type || extname(second).toLowerCase().replace('jpeg', 'jpg') === '.' + type;
+      log(await save(named ? second : `${second}.${type}`, bytes));
       return 0;
     }
     case 'handoff': {
-      const design = await read({ op: 'handoff', nodeId: first }), { bytes } = await read({ op: 'export', nodeId: first, format: 'PNG' });
-      print(await writeHandoff(design, Buffer.from(bytes), second));
+      const design = await read({ op: 'handoff', nodeId: first, maxNodes: options['max-nodes'] }), { data } = await read({ op: 'export', nodeId: first, format: 'PNG' });
+      const assets = options.assets && {};
+      if (assets) for (const [hash, place] of imagesOf(design)) {
+        const answer = place ? await send({ op: 'image.get', ...place }) : { error: 'only a stroke or a part of a text has it' };
+        if (answer.ok && answer.data.hash !== hash) answer.error = 'the design changed during the export';
+        if (answer.error) { design.warnings.push(`Image ${hash} is not in assets: ${answer.error}`); continue; }
+        const bytes = Buffer.from(answer.data.data, 'base64');
+        assets[`${hash}.${imageType(bytes) || 'bin'}`] = bytes;
+      }
+      print(await writeHandoff(design, Buffer.from(data, 'base64'), second, assets));
       return 0;
     }
     default: {

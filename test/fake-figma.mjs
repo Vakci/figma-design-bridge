@@ -63,7 +63,7 @@ const styleSetters = words('setFillStyleIdAsync setStrokeStyleIdAsync');
 const CONTAINER = words('children appendChild insertChild findAll');
 const NODE = words('id removed type parent remove clone exportAsync');
 const SCENE_MEMBERS = [...NODE, ...words('absoluteBoundingBox resize resizeWithoutConstraints getCSSAsync setBoundVariable')];
-const LAYER_MEMBERS = [...SCENE_MEMBERS, 'setEffectStyleIdAsync'];
+const LAYER_MEMBERS = [...SCENE_MEMBERS, 'absoluteRenderBounds', 'setEffectStyleIdAsync']; // A section has no render bounds.
 const SHAPE_MEMBERS = [...LAYER_MEMBERS, ...styleSetters];
 const FRAME_MEMBERS = [...SHAPE_MEMBERS, ...CONTAINER, 'setGridStyleIdAsync'];
 const COMPONENT_MEMBERS = [...FRAME_MEMBERS, 'componentPropertyDefinitions', 'addComponentProperty'];
@@ -429,6 +429,7 @@ function build({ dynamicPage = true } = {}) {
     children: state => open(state, 'children').children.map(handle),
     selection: state => state.selection.filter(id => items.has(id)).map(handle),
     absoluteBoundingBox: state => copy(box(state)),
+    absoluteRenderBounds: state => state.props.visible ? copy(box(state)) : null, // Shadows, strokes and content outside a frame are not added.
     variantProperties: state => state.props.variantProperties === undefined ? variant(state) : copy(state.props.variantProperties),
     componentPropertyDefinitions: state => owner(state) === state ? definitions(state) : fail('in get_componentPropertyDefinitions: Can only get component property definitions of a component set or non-variant component'),
     mainComponent: state => dynamicPage ? fail('in get_mainComponent: Cannot call with documentAccess: dynamic-page. Use node.getMainComponentAsync instead.') : mainOf(state),
@@ -563,7 +564,7 @@ function build({ dynamicPage = true } = {}) {
   place(add('PAGE', { name: 'Page 1' }, '0:1'), live('0:0'));
 
   // --- the figma global ---
-  const base64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+  const base64 = /^[A-Za-z0-9+/]*={0,2}$/; // With the length below; a group per four characters overflows the stack at 5 MB.
   const create = name => () => handle(place(add(name), live(current)).id);
   const members = {
     mixed,
@@ -634,7 +635,7 @@ function build({ dynamicPage = true } = {}) {
     },
     getImageByHash: hash => images.get(hash) || null,
     base64Encode: bytes => isUint8Array(bytes) ? Buffer.from(bytes).toString('base64') : fail('in base64Encode: Expected Uint8Array'),
-    base64Decode: text => typeof text === 'string' && base64.test(text) ? Uint8Array.from(Buffer.from(text, 'base64')) : fail('in base64Decode: Invalid base64'),
+    base64Decode: text => typeof text === 'string' && text.length % 4 === 0 && base64.test(text) ? Uint8Array.from(Buffer.from(text, 'base64')) : fail('in base64Decode: Invalid base64'),
     listAvailableFontsAsync: async () => Object.entries(FONTS).flatMap(([family, styles]) => Object.keys(styles).map(style => ({ fontName: { family, style } }))),
     async loadFontAsync(font) { loadedFonts.add(fontKey(font)); }, // "Missing" and every other family outside FONTS rejects
     variables: guard({

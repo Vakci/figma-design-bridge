@@ -61,7 +61,7 @@ design-bridge handoff 5:20 output/moj-dizajn-v1 --target ab12cd
 
 Komanda čita ceo izabrani frame, stvarne instance i njihove master komponente/varijante, stilove, varijable, tekstualne raspone i CSS koji vraća Figma. Zatim pravi paket sa `design.json`, referentnim `preview.png`, `tokens.css`, `tokens.tailwind.css`, mapom tokena i uputstvom. Folder mora biti nov; izvoz neće prepisati ranije izvezen ili ručno izmenjen kod. Ova operacija ne menja dizajn u Figmi i ne zahteva Dev Mode.
 
-Paket je zajednički izvor iz kog agent piše **React, Next.js, HTML/CSS**, uz **Tailwind ili običan CSS**, prema konvencijama ciljnog projekta. Komanda `handoff` sama ne generiše aplikaciju: semantiku, responzivnost i ponašanje agent implementira i proverava. Vektori/slike mogu se dodatno izvesti postojećom komandom `export`; raster originali i font fajlovi nisu uključeni u paket. Brojčani tokeni ostaju bez jedinice, a CSS dužine koriste `calc(var(--token) * 1px)`.
+Paket je zajednički izvor iz kog agent piše **React, Next.js, HTML/CSS**, uz **Tailwind ili običan CSS**, prema konvencijama ciljnog projekta. Komanda `handoff` sama ne generiše aplikaciju: semantiku, responzivnost i ponašanje agent implementira i proverava. Vektori se dodatno izvoze komandom `export`, a originale slika dodaje `handoff --assets`; font fajlovi nisu uključeni u paket. Brojčani tokeni ostaju bez jedinice, a CSS dužine koriste `calc(var(--token) * 1px)`.
 
 Tokene je moguće koristiti nezavisno od frameworka. Tailwind fajl definiše color utilities za Tailwind v4; izvoz čuva alias veze i selektore režima. CSS nazivi imaju stabilan sufiks izveden iz Figma ID-ja radi izbegavanja kolizija, a `token-map.json` ih povezuje sa originalnim imenima.
 
@@ -133,7 +133,8 @@ Otvori `http://127.0.0.1:5173`. `npm test` proverava React komponente, a `npm ru
 | `handoff` | `nodeId`, opcioni `maxNodes` 1–2000 (500). Ceo frame i povezani izvori komponenti; izvoz prijavljuje grešku ako premaši limit, umesto odsečenog dizajna. |
 | `styles`, `variables`, `fonts` | Lokalni stilovi, kolekcije/vrednosti varijabli ili dostupni fontovi. |
 | `node.create` | `kind`, `props`, opcioni `parentId`, `ref`, `children`. Vrste: FRAME, RECTANGLE, ELLIPSE, TEXT, COMPONENT, LINE, VECTOR, SECTION. |
-| `image.create` | `bytes`: niz od najviše 1.500.000 bajtova PNG/JPEG slike, opcioni `props`, `parentId`, `ref`. Pravi pravougaonik sa izmenjivom IMAGE ispunom; dimenzije zadaj kroz `props`. |
+| `image.create` | `file`: putanja do PNG/JPEG/GIF slike od najviše 5.000.000 bajtova, relativna u odnosu na komandni fajl; opcioni `scaleMode`, `props`, `parentId`, `ref`. Pravi pravougaonik sa izmenjivom IMAGE ispunom; dimenzije zadaj kroz `props`. CLI pre slanja menja `file` base64 poljem `data`, a isto važi i za IMAGE ispune. |
+| `image.get` | `nodeId`, opcioni `index` ispune; vraća `hash` i original slike kao base64 `data`. CLI: `design-bridge image <id> <fajl>`. |
 | `node.update` | `nodeId`, `props`, opcioni `parentId` za premeštanje i `index` za redosled unutar tog roditelja. |
 | `node.clone` | `nodeId`, opcioni `props`, `parentId`, `ref`. |
 | `node.delete` | `nodeId`, eksplicitno `confirm: true`. Ne briše stranice/dokument. |
@@ -154,8 +155,8 @@ Otvori `http://127.0.0.1:5173`. `npm test` proverava React komponente, a `npm ru
 | `node.boolean` | `operation`: UNION/SUBTRACT/INTERSECT/EXCLUDE, `nodeIds` (2+), opcioni `parentId`, `index`, `props`, `ref`. Rezultat dobija Figma podrazumevanu sivu ispunu; zadaj `props.fills`. |
 | `node.flatten` | `nodeIds` (1+), opcioni `parentId`, `index`, `props`, `ref`. Spaja u jedan VECTOR. |
 | `text.range` | `nodeId` TEXT elementa, `ranges`: niz `{start, end, ...}` sa `fontName`, `fontSize`, `fills`, `textStyleId`, `fillStyleId`, `lineHeight`, `letterSpacing`, `textCase`, `textDecoration`, `hyperlink`. Stilizuje deo teksta; `get` na mešovitom tekstu vraća `textSegments`. |
-| `svg.create` | `svg`, opcioni `parentId`, `props`, `ref`. |
-| `export` | `nodeId`, `format`: PNG/SVG, opcioni PNG `scale` 0.1–4. CLI upisuje bajtove u fajl. |
+| `svg.create` | `svg` ili `file` (putanja do SVG fajla), opcioni `parentId`, `props`, `ref`. |
+| `export` | `nodeId`, `format`: PNG/JPG/SVG/PDF; za PNG i JPG opcioni `scale` 0.1–4 ili `max` (duža strana u pikselima, samo smanjuje). Vraća base64 `data`; CLI komande `export` i `preview` upisuju fajl. |
 
 `props` koristi Figma Plugin API nazive. Podržani su položaj i dimenzije, ispune, potezi (uključujući pojedinačne strane), efekti, uglovi, maske (`isMask`, `maskType`), Auto Layout, constraints, tekst, tipografija, `textTruncation`/`maxLines`, `hyperlink` i povezivanje stilova. Tačna lista je `NODE_PROPS` u `plugin/code.js`; nepodržana polja se odbijaju. Fontovi se učitavaju pre izmene teksta. `fills`/`strokes`/`paints` prihvataju standardne Figma paint objekte, uz pogodnost heksadecimalnih boja `#RRGGBB`/`#RRGGBBAA` za SOLID paint. COLOR varijable takođe prihvataju heksadecimalne boje.
 

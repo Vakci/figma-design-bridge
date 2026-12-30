@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createFake, loadPlugin } from './fake-figma.mjs';
 
-const PNG = [137, 80, 78, 71];
+const PNG = 'iVBORw==';
 
 /** One example per mutating operation, on a document prepared so that each one succeeds. */
 async function examples() {
@@ -20,7 +20,7 @@ async function examples() {
   const add = (command, expected) => made.push([command, expected]);
   const page = figma.currentPage, doomed = box(), updated = box(), bound = frame(), pair = [box(), box()], group = figma.group([box(), box()], page), kids = group.children.map(n => n.id);
   add({ op: 'node.create', kind: 'RECTANGLE' });
-  add({ op: 'image.create', bytes: PNG });
+  add({ op: 'image.create', data: PNG });
   add({ op: 'svg.create', svg: '<svg></svg>' });
   add({ op: 'component.fromNode', nodeId: frame().id });
   add({ op: 'node.update', nodeId: updated.id, props: { x: 5 } }, { id: updated.id });

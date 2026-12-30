@@ -45,7 +45,7 @@ console.log(JSON.stringify({ op: 'batch', commands: [
 - `frame(ref, props, children)`: vertical Auto Layout, fixed width and hugged height (rows too), no fill, no clipping. Set `width`; a control of fixed height needs its sizing mode. After placement use stretch/fill where it fits and check actual sizes.
 - `text(ref, characters, props)`: wraps at `width` and grows in height; for labels pass `textAutoResize: 'WIDTH_AND_HEIGHT'`. Supply a text style and fills.
 - For a master component set the spec's `kind` to `COMPONENT`.
-- `children` hold node specs, not operations. Instances, SVGs and images are separate commands after their parent, with `parentId: "$ref"`.
+- `children` hold node specs, not operations. Instances and SVGs are separate commands after their parent, with `parentId: "$ref"`; a picture is an IMAGE fill of a RECTANGLE.
 - Split large batches at a dependency boundary; `$ref` does not cross batches.
 
 Exit code 1 with JSON on stdout is a batch that stopped: it holds `completed` and `refs`. Stop there; do not retry automatically. Old task scripts hold stale IDs: reuse their geometry only after inspecting the current target.

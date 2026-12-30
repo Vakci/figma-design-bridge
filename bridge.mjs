@@ -2,10 +2,9 @@ import http from 'node:http';
 import net from 'node:net';
 import { once } from 'node:events';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
-import { createClient, targetOf, VERSION } from './client.mjs';
+import { createClient, MAX_BODY, targetOf, VERSION } from './client.mjs';
 import { loadOrCreateToken, newToken, readSession, repairKeyFile, writeSession } from './session.mjs';
 
-const MAX_BODY = 8 * 1024 * 1024;
 const origins = new Set(['null', 'https://www.figma.com', 'https://figma.com']);
 const reply = (res, code, data) => {
   if (!res.destroyed && !res.writableEnded) {
@@ -34,6 +33,7 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
   let job = null;
   let rotating = false;
   const history = new Map();
+  let large; // ID of the one answer over 1 MB that the history keeps.
   let secret;
   function useToken(next) { token = next; secret = Buffer.from(`Bearer ${next}`); }
   if (token) useToken(token);
@@ -52,6 +52,7 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
   function finish(result) {
     clearTimeout(job.timer);
     history.set(job.id, { id: job.id, result });
+    if (Buffer.byteLength(JSON.stringify(result)) > 1000000) { history.delete(large); large = job.id; }
     if (history.size > 50) history.delete(history.keys().next().value);
     reply(job.response, 200, { id: job.id, ...result });
     job = null;

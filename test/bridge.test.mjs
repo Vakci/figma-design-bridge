@@ -45,6 +45,23 @@ test('authenticated command round trip, single-document ownership, no duplicate 
   assert.equal((await (await call('/status')).json()).connected, false);
 });
 
+test('the history keeps only the latest answer over 1 MB', async t => {
+  const { server, token } = createBridge();
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const call = async (path, data) => (await fetch(`http://127.0.0.1:${server.address().port}${path}`, { method: data ? 'POST' : 'GET', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-Expect-Client': 'first' }, body: data && JSON.stringify(data) })).json();
+  await call('/connect', { clientId: 'first' });
+  const ids = [];
+  for (const size of [10, 1000001, 10, 1000001, 10]) {
+    const waiting = call('/next?clientId=first'), command = call('/command', { op: 'export' }), { id } = await waiting;
+    await call('/result', { clientId: 'first', id, result: { ok: true, data: 'x'.repeat(size) } });
+    assert.equal((await command).data.length, size); ids.push(id);
+  }
+  const kept = [];
+  for (const id of ids) kept.push('result' in await call('/result/' + id));
+  assert.deepEqual(kept, [true, false, true, true, true]);
+});
+
 test('plugin validates operations, cleans failed creations, resolves batch refs and deduplicates IDs', async () => {
   const fake = createFake(), { figma } = fake, plugin = loadPlugin(fake), page = figma.currentPage;
   const run = (id, command) => plugin.run(command, id);
@@ -110,11 +127,11 @@ test('plugin validates operations, cleans failed creations, resolves batch refs 
   assert.equal(result.ok, false); assert.equal(result.mayHaveChanges, false);
   let imageCalls = 0;
   spy(figma, 'createImage', bytes => { imageCalls++; assert.deepEqual(Array.from(bytes), [137, 80, 78, 71]); });
-  result = await run('image', { op: 'image.create', bytes: [137, 80, 78, 71], ref: 'photo', props: { name: 'Hero photo', width: 640, height: 480 }, return: 'node' });
+  result = await run('image', { op: 'image.create', data: 'iVBORw==', ref: 'photo', props: { name: 'Hero photo', width: 640, height: 480 }, return: 'node' });
   assert.equal(result.ok, true); assert.ok(figma.getImageByHash((await figma.getNodeByIdAsync(result.refs.photo)).fills[0].imageHash));
   assert.equal(result.data.width, 640); assert.equal(result.data.height, 480);
-  for (const bytes of [[], [-1], [256], [1.5], ['1'], new Array(1500001).fill(0)]) {
-    result = await run('invalid-image-' + bytes.length + '-' + bytes[0], { op: 'image.create', bytes });
+  for (const data of ['', 'not base64!', [137, 80], undefined, 'A'.repeat(6666672)]) {
+    result = await run('invalid-image-' + String(data).slice(0, 9), { op: 'image.create', data });
     assert.equal(result.ok, false);
   }
   assert.equal(imageCalls, 1, 'invalid image data never reaches Figma');

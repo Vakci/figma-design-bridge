@@ -2,7 +2,9 @@
 // 0.2.0 answers in CHANGELOG.md, "Baseline 0.2.0"; the measured figures stand next to them. Raising a limit needs a reason there.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createFake, fromRaw, loadPlugin } from './fake-figma.mjs';
 import { openCli, TARGET } from './open-cli.mjs';
@@ -41,6 +43,16 @@ test('tree of the starter screen: at most 120 bytes per node', async t => {
   const out = await printed(t, fromRaw(screen, { handoff }), 'tree', screen.id), nodes = out.trimEnd().split('\n').length;
   assert.equal(nodes, 18);
   within('tree per node', bytes(out) / nodes, 120);
+});
+
+test('an exported picture costs at most 1.4 bytes on the wire per byte, plus 200, and the CLI prints its path', async t => {
+  const fake = createFake(), node = fake.figma.createFrame(), picture = randomBytes(49081); // The size of the picture that took 171,400 bytes in 0.2.0.
+  Object.defineProperty(node, 'exportAsync', { value: async () => Uint8Array.from(picture) });
+  const { run } = loadPlugin(fake), { cli, dir, answers } = await openCli(t, run), path = join(dir, 'a.png');
+  for (const command of ['export', 'preview']) assert.equal((await cli([command, node.id, path, '--target', TARGET])).out, path + '\n');
+  assert.deepEqual(readFileSync(path), picture);
+  assert.equal(answers.length, 2);
+  for (const size of answers) within('export', size, 1.4 * picture.length + 200);
 });
 
 test('the starter batch builds the same document as the one 0.2.0 was measured with', async () => {

@@ -3,6 +3,10 @@ import { readSession } from './session.mjs';
 
 export const VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
 export const targetOf = clientId => clientId.slice(0, 6);
+export const MAX_BODY = 8 * 1024 * 1024;
+export function checkSize(bytes) {
+  if (bytes > MAX_BODY) throw new Error('The command is over 8 MiB; nothing was sent. Split it into several commands, with fewer or smaller images in each.');
+}
 
 // `offline`: no bridge was reached, as opposed to one that refused. One may still run when the stored key is gone.
 const offline = message => Object.assign(new Error(message), { offline: true });
@@ -14,7 +18,7 @@ export function createClient({ dir, port = 3847 }) {
     let response, data;
     try {
       response = await fetch(`http://127.0.0.1:${port}${path}`, {
-        method, body: body && JSON.stringify(body), signal: AbortSignal.timeout(timeout),
+        method, body, signal: AbortSignal.timeout(timeout),
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...headers }
       });
       if (response.headers.get('x-design-bridge') === VERSION) data = await response.json();
@@ -33,9 +37,11 @@ export function createClient({ dir, port = 3847 }) {
     status: () => call('/status'),
     result: id => call('/result/' + encodeURIComponent(id)),
     async command(command, target) {
+      const body = JSON.stringify(command);
+      checkSize(Buffer.byteLength(body));
       // A 0.2.0 bridge ignores the target and would run the command, so check the version before sending.
       await call('/status');
-      return call('/command', { method: 'POST', body: command, headers: { 'X-Expect-Client': target }, timeout: 70000 });
+      return call('/command', { method: 'POST', body, headers: { 'X-Expect-Client': target }, timeout: 70000 });
     },
     async rotate() {
       const { status, data } = await call('/rotate', { method: 'POST' });
