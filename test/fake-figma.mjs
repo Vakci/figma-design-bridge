@@ -573,7 +573,7 @@ function build({ dynamicPage = true } = {}) {
         if (answer) queueMicrotask(async () => { const reply = await answer(sent); if (reply !== undefined) await ui.send(reply); });
       }
     }, 'figma.ui'),
-    clientStorage: guard({ getAsync: async key => storage.get(key), setAsync: async (key, value) => { storage.set(key, copy(value)); } }, 'figma.clientStorage'),
+    clientStorage: guard({ getAsync: async key => storage.get(key), setAsync: async (key, value) => { storage.set(key, copy(value)); }, deleteAsync: async key => { storage.delete(key); } }, 'figma.clientStorage'),
     viewport: guard({ scrollAndZoomIntoView(nodes) { nodes.forEach(item => stateOf(item)); } }, 'figma.viewport'),
     showUI() { shown = true; },
     on(event, handler) {
@@ -745,9 +745,11 @@ export function fromRaw(rawSnapshot, { handoff, ...options } = {}) {
 /**
  * Runs plugin/code.js against the fake. `run` sends one command as the panel would and returns its result.
  * `evaluate` runs source in the plugin's scope; its values belong to the vm realm, so clone them before deepEqual.
+ * options.key is the content of the file manifest.json lists as ui.key. As the manifest lists several files, there
+ * is no `__html__`.
  */
-export function loadPlugin(fake) {
-  const context = vm.createContext({ figma: fake.figma, __html__: '', console, setTimeout, clearTimeout });
+export function loadPlugin(fake, { key = '' } = {}) {
+  const context = vm.createContext({ figma: fake.figma, __uiFiles__: guard({ main: '', key }, '__uiFiles__'), console, setTimeout, clearTimeout });
   const evaluate = source => vm.runInContext(source, context);
   vm.runInContext(readFileSync(new URL('../plugin/code.js', import.meta.url), 'utf8'), context, { filename: 'plugin/code.js' });
   let sequence = 0;

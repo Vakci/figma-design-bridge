@@ -9,7 +9,7 @@ const STYLE_PROPS = {
   GRID: ['name', 'description', 'layoutGrids']
 };
 const FACTORIES = { FRAME: 'createFrame', RECTANGLE: 'createRectangle', ELLIPSE: 'createEllipse', TEXT: 'createText', COMPONENT: 'createComponent', LINE: 'createLine', VECTOR: 'createVector', SECTION: 'createSection' };
-const READ_OPS = new Set(['document', 'selection', 'get', 'styles', 'variables', 'fonts', 'export', 'handoff']);
+const READ_OPS = new Set(['context', 'document', 'selection', 'get', 'styles', 'variables', 'fonts', 'export', 'handoff']);
 NODE_PROPS.add('componentPropertyReferences');
 NODE_PROPS.add('isExposedInstance');
 function assert(condition, message) { if (!condition) throw new Error(message); }
@@ -209,6 +209,7 @@ async function operation(command, context) {
       assert(!['DOCUMENT', 'PAGE'].includes(root.type), 'Choose a frame or component for handoff');
       return handoff(root, context, maxNodes);
     }
+    case 'context': return { document: figma.root.name, page: { id: figma.currentPage.id, name: figma.currentPage.name }, selection: figma.currentPage.selection.map(n => ({ id: n.id, type: n.type, name: n.name })) };
     case 'document': return { name: figma.root.name, page: brief(figma.currentPage), pages: figma.root.children.map(p => ({ id: p.id, name: p.name })), selection: figma.currentPage.selection.map(brief), nodes: figma.currentPage.children.slice(0, 200).map(brief), truncated: figma.currentPage.children.length > 200 };
     case 'selection': return figma.currentPage.selection.map(n => snapshot(n, 2, { remaining: 200 }));
     case 'get': {
@@ -457,7 +458,14 @@ async function execute(command) {
   } finally { if (mutating) figma.commitUndo(); }
 }
 
-figma.showUI(__html__, { width: 360, height: 490, themeColors: true });
+figma.showUI(__uiFiles__.main, { width: 360, height: 460, themeColors: true });
+// 0.2.0 kept the connection key here.
+figma.clientStorage.deleteAsync('design-bridge-token').catch(() => { /* Nothing to delete, or storage is unavailable. */ });
+// The bridge writes the key to the file that manifest.json lists as ui.key. Anything else in it is never sent on.
+function connectionKey() {
+  const key = String(__uiFiles__.key || '').trim(); // trim also removes a BOM
+  return /^[a-f0-9]{64}$/.test(key) ? key : '';
+}
 let busy = false;
 const completed = new Map();
 function sendContext() {
@@ -467,10 +475,7 @@ figma.ui.onmessage = async message => {
   if (!message || typeof message !== 'object') return;
   if (message.type === 'ready') {
     sendContext();
-    try { figma.ui.postMessage({ type: 'settings', token: await figma.clientStorage.getAsync('design-bridge-token') || '' }); }
-    catch (_) { /* Connection still works if local storage is unavailable. */ }
-  } else if (message.type === 'save-token') {
-    if (typeof message.token === 'string' && /^[a-f0-9]{64}$/.test(message.token)) await figma.clientStorage.setAsync('design-bridge-token', message.token);
+    figma.ui.postMessage({ type: 'settings', token: connectionKey() });
   } else if (message.type === 'command') {
     if (typeof message.id !== 'string' || message.id.length > 100) return;
     if (completed.has(message.id)) { figma.ui.postMessage({ type: 'result', id: message.id, result: completed.get(message.id) }); return; }

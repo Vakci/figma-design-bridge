@@ -1,8 +1,8 @@
 import http from 'node:http';
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
-import { resolve } from 'node:path';
+import { once } from 'node:events';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { createClient, targetOf, VERSION } from './client.mjs';
+import { loadOrCreateToken, newToken, readSession, writeSession } from './session.mjs';
 
 const MAX_BODY = 8 * 1024 * 1024;
 const origins = new Set(['null', 'https://www.figma.com', 'https://figma.com']);
@@ -12,35 +12,53 @@ const reply = (res, code, data) => {
     res.end(data === undefined ? '' : JSON.stringify(data));
   }
 };
-async function body(req) {
+async function parse(req) {
   if (!req.headers['content-type']?.startsWith('application/json')) throw new Error('Expected application/json');
   let size = 0;
   const chunks = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY) throw new Error('Request exceeds 8 MiB');
-    chunks.push(chunk);
+    // Read to the end without keeping it: stopping here would cut the socket before the 400 is sent.
+    if (size > MAX_BODY) chunks.length = 0; else chunks.push(chunk);
   }
+  if (size > MAX_BODY) throw new Error('Request exceeds 8 MiB');
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-export function createBridge({ token = randomBytes(32).toString('hex'), commandTimeout = 60000, pollTimeout = 20000 } = {}) {
+export function createBridge({ token = newToken(), version = VERSION, commandTimeout = 60000, pollTimeout = 20000, onRotate = async () => {} } = {}) {
   // ponytail: one connected document and one in-flight command; add routing only for simultaneous files.
   let client = null;
   let poll = null;
   let job = null;
   const history = new Map();
-  const secret = Buffer.from(`Bearer ${token}`);
+  let secret = Buffer.from(`Bearer ${token}`);
   const authenticated = req => {
     const supplied = Buffer.from(req.headers.authorization || '');
     return supplied.length === secret.length && timingSafeEqual(supplied, secret);
   };
+  async function body(req) {
+    const data = await parse(req);
+    // The key may have been rotated while the body was arriving.
+    if (!authenticated(req)) throw Object.assign(new Error('Invalid connection key'), { status: 401 });
+    return data;
+  }
+  // A command decides alone while it runs: its panel is silent until it reports or the deadline passes.
+  const active = () => !!client && (!!poll || (job ? !job.expired : Date.now() - client.seen < 30000));
   function finish(result) {
     clearTimeout(job.timer);
     history.set(job.id, { id: job.id, result });
     if (history.size > 50) history.delete(history.keys().next().value);
     reply(job.response, 200, { id: job.id, ...result });
     job = null;
+  }
+  // The plugin took the command and never reported. A late result can no longer arrive.
+  function abandonExpired() { if (job?.expired) finish({ ok: false, outcome: 'unknown' }); }
+  function closePoll() {
+    if (!poll) return;
+    const { response, timer } = poll;
+    poll = null;
+    clearTimeout(timer);
+    reply(response, 204);
   }
   function deliver() {
     if (!poll || !job || job.delivered) return;
@@ -50,6 +68,7 @@ export function createBridge({ token = randomBytes(32).toString('hex'), commandT
     poll = null;
   }
   const server = http.createServer(async (req, res) => {
+    res.setHeader('X-Design-Bridge', version);
     const origin = req.headers.origin;
     const expectedHost = `127.0.0.1:${server.address()?.port}`;
     if (![expectedHost, `localhost:${server.address()?.port}`].includes(req.headers.host) || (origin && !origins.has(origin))) return reply(res, 403, { error: 'Origin or Host rejected' });
@@ -65,12 +84,17 @@ export function createBridge({ token = randomBytes(32).toString('hex'), commandT
     try {
       const url = new URL(req.url, `http://${expectedHost}`);
       if (req.method === 'GET' && url.pathname === '/status') {
-        return reply(res, 200, { connected: !!client && (!!poll || !!job || Date.now() - client.seen < 30000), client, pending: job && { id: job.id, delivered: job.delivered } });
+        return reply(res, 200, { version, connected: active(), client, pending: job && { id: job.id, delivered: job.delivered } });
       }
       if (req.method === 'POST' && url.pathname === '/connect') {
         const info = await body(req);
         if (typeof info.clientId !== 'string' || info.clientId.length > 100 || !info.clientId) throw new Error('Missing clientId');
-        if (client && client.clientId !== info.clientId && (poll || job || Date.now() - client.seen < 30000)) return reply(res, 409, { error: 'Another Figma document is connected. Disconnect it first.' });
+        if (client && client.clientId !== info.clientId && active()) {
+          if (job && !job.expired) return reply(res, 409, { error: 'Another Figma document is running a command. Try again when it finishes.', document: client.document });
+          if (info.takeover !== true) return reply(res, 409, { error: 'Another Figma document is connected', document: client.document });
+        }
+        abandonExpired();
+        closePoll();
         client = { clientId: info.clientId, document: String(info.document || '').slice(0, 200), page: String(info.page || '').slice(0, 200), seen: Date.now() };
         return reply(res, 200, { connected: true });
       }
@@ -78,12 +102,13 @@ export function createBridge({ token = randomBytes(32).toString('hex'), commandT
         if (!client || url.searchParams.get('clientId') !== client.clientId) return reply(res, 409, { error: 'Connect this document first' });
         if (poll) return reply(res, 409, { error: 'A poll is already active' });
         client.seen = Date.now();
+        abandonExpired(); // A panel polls only when it holds no command, so this one was lost on the way.
         const waiting = { response: res, timer: setTimeout(() => {
           if (poll === waiting) poll = null;
           reply(res, 204);
         }, pollTimeout) };
         poll = waiting;
-        res.on('close', () => { clearTimeout(waiting.timer); if (poll === waiting) poll = null; });
+        res.on('close', () => { clearTimeout(waiting.timer); if (poll === waiting) { poll = null; client.seen = 0; } });
         deliver();
         return;
       }
@@ -101,20 +126,33 @@ export function createBridge({ token = randomBytes(32).toString('hex'), commandT
         const data = await body(req);
         if (data.clientId !== client?.clientId) return reply(res, 409, { error: 'Wrong client' });
         if (job) return reply(res, 409, { error: 'Wait for the current command before disconnecting' });
-        if (poll) { clearTimeout(poll.timer); reply(poll.response, 204); poll = null; }
+        closePoll();
         client = null;
         return reply(res, 200, { connected: false });
+      }
+      if (req.method === 'POST' && url.pathname === '/rotate') {
+        if (job) return reply(res, 409, { error: 'A command is still pending. Rotate the key when it finishes, or stop the bridge first.' });
+        const previous = secret, next = newToken();
+        // Refuse the old key before anything is awaited, so no request can slip in between.
+        secret = Buffer.from(`Bearer ${next}`);
+        closePoll();
+        client = null;
+        try { await onRotate(next); }
+        catch (error) { secret = previous; return reply(res, 500, { error: 'The new key could not be saved: ' + error.message }); }
+        return reply(res, 200, { rotated: true });
       }
       if (req.method === 'POST' && url.pathname === '/command') {
         const command = await body(req);
         if (!command || typeof command.op !== 'string' || command.op.length > 100) throw new Error('Command needs an op');
+        if (!job && !active()) return reply(res, 503, { error: 'Open Design Bridge in Figma and connect first' });
+        if (req.headers['x-expect-client'] !== targetOf(client.clientId)) return reply(res, 409, { error: `The target code does not belong to the connected document, ${JSON.stringify(client.document)}. Nothing was sent. Run design-bridge status and confirm the document before using its target.`, code: 'TARGET_CHANGED', document: client.document });
         if (job) return reply(res, 409, { error: 'A command is still pending. Inspect status; do not retry a mutation.', id: job.id });
-        if (!client || (!poll && Date.now() - client.seen > 30000)) return reply(res, 503, { error: 'Open Design Bridge in Figma and connect first' });
         const id = randomUUID();
         job = { id, command, response: res, delivered: false, timer: setTimeout(() => {
           if (!job || job.id !== id) return;
           if (!job.delivered) { finish({ ok: false, error: 'Plugin did not collect the command; no changes made' }); return; }
-          // Keep a delivered job until its result arrives. Retrying could duplicate a design.
+          // Keep a delivered job until its result arrives or its panel is gone. Retrying could duplicate a design.
+          job.expired = true;
           reply(res, 504, { id, ok: false, outcome: 'unknown', error: 'Figma is still processing or disconnected. Do not resend. Check result ' + id });
         }, commandTimeout) };
         deliver();
@@ -127,22 +165,30 @@ export function createBridge({ token = randomBytes(32).toString('hex'), commandT
         return reply(res, 404, { error: 'Result not found in this server session' });
       }
       reply(res, 404, { error: 'Unknown endpoint' });
-    } catch (error) { reply(res, 400, { error: error.message }); }
+    } catch (error) { reply(res, error.status || 400, { error: error.message }); }
   });
   server.on('close', () => { if (poll) clearTimeout(poll.timer); if (job) clearTimeout(job.timer); });
   server.requestTimeout = 30000;
   return { server, token };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { server, token } = createBridge();
-  server.on('error', error => { console.error(error.message); process.exitCode = 1; });
-  server.listen(3847, '127.0.0.1', async () => {
-    const directory = new URL('./.bridge/', import.meta.url);
-    await mkdir(directory, { recursive: true });
-    await writeFile(new URL('session.json', directory), JSON.stringify({ url: 'http://127.0.0.1:3847', token }), { mode: 0o600 });
-    console.log('Design Bridge is listening on http://127.0.0.1:3847');
-    console.log('Connection key (paste into the Figma plugin): ' + token);
-    console.log('Keep this process running. Stop with Ctrl+C.');
-  });
+/** Resolves to the running server, or to null when this folder's bridge already holds the port. */
+export async function start({ dir, port = 3847, log = console.log }) {
+  const { token, created } = await loadOrCreateToken(dir);
+  const { server } = createBridge({ token, onRotate: next => writeSession(dir, next) });
+  server.listen(port, '127.0.0.1');
+  try { await once(server, 'listening'); }
+  catch (error) {
+    if (error.code !== 'EADDRINUSE') throw error;
+    if (!await readSession(dir)) throw new Error(`Port ${port} is already used by another program. Stop it, then run design-bridge start.`);
+    await createClient({ dir, port }).status(); // Throws unless it is this version with this key.
+    log(`Design Bridge is already running on http://127.0.0.1:${port}`);
+    return null;
+  }
+  try { await writeSession(dir, token); }
+  catch (error) { server.close(); server.closeAllConnections(); throw error; }
+  log(`Design Bridge is listening on http://127.0.0.1:${server.address().port}`);
+  log(created ? 'A new key was created. Run the Design Bridge plugin in Figma; if it is already open, run it again.' : 'Run the Design Bridge plugin in Figma. It connects by itself.');
+  log('Keep this process running. Stop with Ctrl+C.');
+  return server;
 }

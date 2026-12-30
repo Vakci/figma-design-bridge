@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="sr">
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
@@ -9,102 +9,155 @@
   .mark { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; background: #bdfb66; color: #172312; font-size: 22px; font-weight: 700; }
   h1 { font-size: 18px; letter-spacing: -.5px; margin: 0; } p { margin: 0 0 16px; }
   .muted { color: var(--figma-color-text-secondary, #aaa); }
-  label { display: block; font-weight: 600; margin: 16px 0 6px; }
-  input { width: 100%; padding: 10px; border: 1px solid var(--figma-color-border, #555); border-radius: 6px; background: var(--figma-color-bg-secondary, #333); color: inherit; font: inherit; }
-  button { width: 100%; border: 0; border-radius: 6px; background: #bdfb66; color: #172312; font: 600 12px Inter, system-ui, sans-serif; padding: 12px; cursor: pointer; margin: 12px 0; }
-  button:disabled { opacity: .55; cursor: wait; } :focus-visible { outline: 2px solid #86aaff; outline-offset: 3px; }
+  button { width: 100%; border: 0; border-radius: 6px; background: #bdfb66; color: #172312; font: 600 12px Inter, system-ui, sans-serif; padding: 12px; cursor: pointer; margin: 12px 0 0; }
+  [hidden] { display: none; } :focus-visible { outline: 2px solid #86aaff; outline-offset: 3px; }
+  #takeover:not([hidden]) + #connect { background: none; color: inherit; border: 1px solid var(--figma-color-border, #555); }
   .status { display: flex; gap: 8px; align-items: center; padding: 10px 0; font-weight: 600; }
   .dot { background: #8c8c8c; width: 7px; height: 7px; border-radius: 100%; flex-shrink: 0; }
   .connected .dot { background: #83d449; }
-  #context { margin-bottom: 14px; overflow-wrap: anywhere; }
-  #log { border-top: 1px solid var(--figma-color-border, #555); padding-top: 12px; font-size: 11px; max-height: 70px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #context { margin-bottom: 8px; overflow-wrap: anywhere; }
+  #log { border-top: 1px solid var(--figma-color-border, #555); margin-top: 14px; padding-top: 12px; font-size: 11px; max-height: 90px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
   .note { font-size: 11px; margin-top: 12px; }
 </style>
 <header><div class="mark" aria-hidden="true">↔</div><h1>Design Bridge</h1></header>
-<p class="muted">Poveži ovaj dokument sa našim radnim prostorom i kreiraj dizajn kroz razgovor.</p>
-<label for="token">Ključ za povezivanje</label>
-<input id="token" type="password" placeholder="Ključ prikazan pri pokretanju servisa" autocomplete="off" spellcheck="false" aria-describedby="hint">
-<div id="hint" class="muted note">Lokalna veza na ovom računaru.</div>
-<button id="connect">Poveži dokument</button>
-<div class="status" id="status" role="status" aria-live="polite"><span class="dot"></span><span id="statusText">Nije povezano</span></div>
-<div id="context" class="muted">Čitam dokument…</div>
-<div id="log" class="muted" role="log" aria-live="polite">Spremno za zajednički rad.</div>
-<p class="note muted">Ostavi plugin otvoren dok radimo. Izmene možeš vratiti Figma Undo komandom.</p>
+<p class="muted">Lets your coding agent read and edit this document while this panel is open.</p>
+<div class="status" id="status" role="status" aria-live="polite"><span class="dot"></span><span id="statusText">Starting…</span></div>
+<div id="context" class="muted">Reading the document…</div>
+<button id="takeover" hidden>Use this document</button>
+<button id="connect">Connect</button>
+<div id="log" class="muted" role="log" aria-live="polite"></div>
+<p class="note muted">You can revert changes with Undo in Figma.</p>
 <script>
   const BASE = 'http://localhost:3847';
-  const token = document.getElementById('token');
+  const RUN_AGAIN = 'Run design-bridge start in a terminal, then run this plugin again.';
   const button = document.getElementById('connect');
-  const log = document.getElementById('log');
+  const takeover = document.getElementById('takeover');
   // Figma's sandboxed iframe may not expose secure-context crypto.randomUUID.
   const clientId = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
-  let connected = false, connecting = false, documentInfo = {}, pending = null, polling = null;
+  let key = '', documentInfo = {}, pending = null, polling = null, wake = () => {};
+  let wanted = false; // Keep a connection. Cleared by the user, by a missing key and by a refused key.
+  let running = false, connected = false;
+  let other = null; // Name of the document that holds the connection while this panel waits.
+  let insist = false; // The user pressed "Use this document"; good for one attempt.
   function post(message) { parent.postMessage({ pluginMessage: message }, '*'); }
-  function status(text) { document.getElementById('statusText').textContent = text; document.getElementById('status').classList.toggle('connected', connected); }
-  async function request(path, data, signal) {
-    const response = await fetch(BASE + path, { method: data === undefined ? 'GET' : 'POST', headers: { Authorization: 'Bearer ' + token.value.trim(), 'Content-Type': 'application/json' }, body: data === undefined ? undefined : JSON.stringify(data), signal });
-    if (response.status === 204) return null;
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || 'HTTP ' + response.status);
-    return result;
+  function show(text, detail) {
+    document.getElementById('statusText').textContent = text;
+    document.getElementById('status').classList.toggle('connected', connected);
+    if (detail !== undefined) document.getElementById('log').textContent = detail;
+    button.textContent = !wanted ? 'Connect' : connected ? 'Disconnect' : 'Stop trying';
+    takeover.hidden = !wanted || other === null;
   }
-  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-  async function loop() {
-    while (connected) {
+  // An error without a status is a network error: the service did not answer.
+  async function request(path, data, signal) {
+    const response = await fetch(BASE + path, { method: data === undefined ? 'GET' : 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' }, body: data === undefined ? undefined : JSON.stringify(data), signal });
+    if (response.status === 204) return null;
+    if (response.ok) return response.json();
+    const failure = await response.json().catch(() => ({}));
+    throw Object.assign(new Error(failure.error || 'HTTP ' + response.status), { status: response.status, document: failure.document });
+  }
+  // Ends early when the user presses a button.
+  function pause(ms) {
+    if (!wanted || insist) return Promise.resolve();
+    return new Promise(resolve => { const timer = setTimeout(resolve, ms); wake = () => { clearTimeout(timer); resolve(); }; });
+  }
+  const longer = delay => Math.min(delay * 2, 5000);
+  function showWaiting(reason) { show('Another document is connected', 'Connected: ' + other + '\n' + (reason || 'This panel connects when that document disconnects.')); }
+
+  // While another document holds the connection, look before connecting. Resolves to whether to connect now.
+  async function mayConnect() {
+    if (other === null || insist) return true;
+    const now = await request('/status', undefined, AbortSignal.timeout(5000));
+    if (now.connected) { other = now.client.document; showWaiting(); await pause(5000); return false; }
+    // The service knows no document: it was released, or the service restarted. Let the previous panel return first.
+    if (!now.client) { show('Waiting for the previous document…', 'This panel connects in 10 seconds if that document does not return.'); await pause(10000); }
+    return wanted;
+  }
+  async function run() {
+    if (running) return;
+    running = true;
+    let delay = 1000, ending = ['Disconnected', ''];
+    while (wanted) {
+      let force = false;
       try {
-        polling = new AbortController();
-        const job = await request('/next?clientId=' + clientId, undefined, polling.signal);
-        polling = null;
-        if (!connected) break;
-        if (!job) continue;
-        button.disabled = true;
-        status('Primenjujem izmene…');
-        log.textContent = 'Komanda: ' + job.command.op;
-        const result = await new Promise(resolve => { pending = { id: job.id, resolve }; post({ type: 'command', id: job.id, command: job.command }); });
-        // Retry only the result acknowledgment. Never execute a received mutation again.
-        let delivered = false;
-        while (connected && !delivered) {
-          try { await request('/result', { clientId, id: job.id, result }, AbortSignal.timeout(10000)); delivered = true; }
-          catch (error) { status('Čuvam rezultat; čekam vezu…'); log.textContent = error.message; await delay(2000); }
-        }
-        button.disabled = false;
-        status('Povezano');
-        log.textContent = result.ok ? '✓ ' + job.command.op + ' završeno.' : 'Greška: ' + result.error + (result.mayHaveChanges ? '\nDeo izmena je možda primenjen. Proveri dokument pre ponavljanja.' : '');
+        if (!await mayConnect()) continue;
+        force = insist;
+        insist = false;
+        await request('/connect', { clientId, document: documentInfo.document, page: documentInfo.page, takeover: force }, AbortSignal.timeout(5000));
+        connected = true; other = null; insist = false; delay = 1000;
+        show('Connected', 'Ready. Continue the conversation with your agent.');
+        await serve();
       } catch (error) {
-        polling = null;
-        if (!connected) break;
-        status('Veza je prekinuta'); log.textContent = error.message + '\nProveri da li je lokalni servis pokrenut.';
-        connected = false; token.disabled = false; button.disabled = false; button.textContent = 'Poveži ponovo';
+        connected = false;
+        if (error.status === 401) { wanted = false; other = null; ending = ['The connection key has changed', RUN_AGAIN]; }
+        else if (error.status === 409 && error.document !== undefined) { other = error.document; showWaiting(force && error.message); await pause(5000); }
+        else {
+          show(error.status ? 'Reconnecting…' : 'The service is not running. Retrying…', error.status ? error.message : 'Start it with design-bridge start.');
+          await pause(delay);
+          delay = longer(delay);
+        }
+      }
+    }
+    // A command that was running when the user pressed Disconnect has reported by now.
+    if (connected) { connected = false; await request('/disconnect', { clientId }, AbortSignal.timeout(5000)).catch(() => {}); }
+    running = false;
+    if (wanted) run(); else show(...ending);
+  }
+  async function serve() {
+    while (wanted) {
+      polling = new AbortController();
+      const job = await request('/next?clientId=' + clientId, undefined, polling.signal).finally(() => { polling = null; });
+      if (!job) continue;
+      show('Applying changes…', 'Command: ' + job.command.op);
+      const result = await new Promise(resolve => { pending = { id: job.id, resolve }; post({ type: 'command', id: job.id, command: job.command }); });
+      await report(job.id, result);
+      show('Connected', result.ok ? '✓ ' + job.command.op + ' finished.' : 'Error: ' + result.error + (result.mayHaveChanges ? '\nSome changes may have been applied. Check the document before repeating.' : ''));
+    }
+  }
+  // Repeats only the report. A received command is never executed again.
+  async function report(id, result) {
+    let delay = 1000, refused = false;
+    for (;;) {
+      try { await request('/result', { clientId, id, result }, AbortSignal.timeout(10000)); return; }
+      catch (error) {
+        if (error.status === 400 && !refused) {
+          refused = true;
+          result = { ok: false, error: 'The bridge refused the result: ' + error.message + '. The command ran and may have changed the document; inspect it before repeating.' };
+          continue;
+        }
+        if (error.status && error.status < 500) throw error; // The service no longer expects this result.
+        if (!wanted) return;
+        show('Keeping the result until the service answers…', error.message);
+        await pause(delay);
+        delay = longer(delay);
       }
     }
   }
-  button.onclick = async () => {
-    if (connecting) return;
-    connecting = true; button.disabled = true;
-    try {
-      if (connected) {
-        await request('/disconnect', { clientId }, AbortSignal.timeout(5000));
-        connected = false;
-        if (polling) polling.abort();
-        token.disabled = false; button.textContent = 'Poveži dokument'; status('Nije povezano');
-      } else {
-        if (!/^[a-f0-9]{64}$/.test(token.value.trim())) throw new Error('Unesi ključ od 64 znaka iz lokalnog servisa.');
-        await request('/connect', { clientId, document: documentInfo.document, page: documentInfo.page }, AbortSignal.timeout(5000));
-        connected = true; token.disabled = true; button.textContent = 'Prekini vezu'; status('Povezano');
-        post({ type: 'save-token', token: token.value.trim() });
-        log.textContent = 'Dokument je povezan. Nastavi razgovor sa agentom.';
-        loop();
-      }
-    } catch (error) { status('Povezivanje nije uspelo'); log.textContent = error.message; }
-    finally { connecting = false; button.disabled = false; }
-  };
+  function connect() {
+    // Only a new run of the plugin can read a new key.
+    if (!key) { show('The connection key is missing', RUN_AGAIN); return; }
+    wanted = true; other = null; insist = false;
+    show('Connecting…', '');
+    run();
+  }
+  async function disconnect() {
+    wanted = false; other = null; insist = false;
+    show('Disconnecting…');
+    wake();
+    if (!polling) return; // run() disconnects when it finishes its current step.
+    // Ask before cutting the poll: a command may be on its way through it, and then the answer is 409.
+    try { await request('/disconnect', { clientId }, AbortSignal.timeout(5000)); }
+    catch (error) { if (error.status !== 409 && !wanted && polling) polling.abort(); }
+  }
+  button.onclick = () => { if (wanted) disconnect(); else connect(); };
+  takeover.onclick = () => { insist = true; wake(); };
   window.onmessage = event => {
     // Figma forwards messages through wrapper iframes; source is not always parent.
     const message = event.data && event.data.pluginMessage;
     if (!message || typeof message !== 'object') return;
-    if (message.type === 'settings' && !token.value) token.value = message.token;
+    if (message.type === 'settings') { key = message.token; connect(); }
     if (message.type === 'context') {
       documentInfo = message;
-      document.getElementById('context').textContent = message.document + ' / ' + message.page + ' · Izabrano: ' + message.selection;
+      document.getElementById('context').textContent = message.document + ' / ' + message.page + ' · Selected: ' + message.selection;
     }
     if (message.type === 'result' && pending && message.id === pending.id) { const resolve = pending.resolve; pending = null; resolve(message.result); }
   };

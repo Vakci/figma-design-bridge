@@ -1,0 +1,562 @@
+// Which document gets the connection, which command it accepts, and recovery from interruptions.
+// The panel tests run the real script of plugin/ui.html with a clock that only the test advances.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import vm from 'node:vm';
+import { createBridge } from '../bridge.mjs';
+import { main } from '../cli.mjs';
+import { VERSION } from '../client.mjs';
+import { writeSession } from '../session.mjs';
+import { createFake, loadPlugin } from './fake-figma.mjs';
+
+const SCRIPT = readFileSync(new URL('../plugin/ui.html', import.meta.url), 'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
+const key = () => randomBytes(32).toString('hex');
+const A = 'aaaaaa' + '1'.repeat(26), B = 'bbbbbb' + '2'.repeat(26);
+const turn = () => new Promise(resolve => setImmediate(resolve));
+async function until(check, what) {
+  for (const end = Date.now() + 5000; Date.now() < end; await turn()) { const value = await check(); if (value) return value; }
+  assert.fail('Never happened: ' + what);
+}
+const stop = server => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+
+/** A bridge on an ephemeral port with its session folder, a direct HTTP client and the CLI pointed at both. */
+async function setup(t, options = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'design-bridge-'));
+  const self = { dir, token: key(), port: 0, requests: [] };
+  self.open = async () => {
+    self.server = createBridge({ token: self.token, onRotate: async next => { self.token = next; await writeSession(dir, next); }, ...options }).server;
+    self.server.prependListener('request', req => self.requests.push(req.url.split('?')[0]));
+    self.server.listen(self.port, '127.0.0.1'); await once(self.server, 'listening');
+    self.port = self.server.address().port;
+  };
+  self.close = () => stop(self.server);
+  self.call = async (path, data, { token = self.token, target, signal } = {}) => {
+    const response = await fetch(`http://127.0.0.1:${self.port}${path}`, {
+      method: data === undefined ? 'GET' : 'POST', signal, body: data === undefined ? undefined : JSON.stringify(data),
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(target && { 'X-Expect-Client': target }) }
+    });
+    const text = await response.text();
+    return { ...(text && JSON.parse(text)), code: response.status };
+  };
+  self.connect = (clientId, document, extra) => self.call('/connect', { clientId, document, ...extra });
+  self.status = () => self.call('/status');
+  self.next = (clientId, extra) => self.call('/next?clientId=' + clientId, undefined, extra);
+  /** Resolves when the bridge holds a poll of this client. */
+  self.poll = async clientId => {
+    const before = self.requests.length, cut = new AbortController(), answer = self.next(clientId, { signal: cut.signal });
+    answer.catch(() => {});
+    await until(() => self.requests.slice(before).includes('/next'), 'poll');
+    await self.status();
+    return { answer, cut: () => cut.abort() };
+  };
+  self.cli = async (...args) => {
+    const out = [], err = [];
+    const code = await main(args, { dir, port: self.port, log: line => out.push(line), error: line => err.push(line) });
+    return { code, err: err.join('\n'), out: out.join('\n'), get json() { return JSON.parse(out.join('\n')); } };
+  };
+  await writeSession(dir, self.token);
+  await self.open();
+  t.after(async () => { await self.close(); rmSync(dir, { recursive: true, force: true }); });
+  return self;
+}
+
+/** The panel. `fetch` is a stub or a bridge from setup(); `plugin` answers the messages the panel posts. */
+function openPanel(t, { fetch: answer, bridge, plugin = () => {}, token = bridge ? bridge.token : key(), document = 'Doc' }) {
+  const timers = [], delays = [], requests = [], elements = {};
+  const element = id => elements[id] ||= { textContent: '', hidden: false, disabled: false, classes: new Set(), classList: { toggle(name, on) { if (on) element(id).classes.add(name); else element(id).classes.delete(name); } } };
+  const receive = message => context.window.onmessage({ data: { pluginMessage: message } });
+  const cut = new AbortController();
+  const context = vm.createContext({
+    window: {}, document: { getElementById: element }, AbortController, AbortSignal,
+    crypto: { getRandomValues: array => array.map((_, i) => { array[i] = randomBytes(1)[0]; return array[i]; }) && array },
+    parent: { postMessage: ({ pluginMessage }) => plugin(pluginMessage, receive) },
+    setTimeout: (run, ms) => { const timer = { run, ms }; timers.push(timer); delays.push(ms); return timer; },
+    clearTimeout: timer => { const index = timers.indexOf(timer); if (index >= 0) timers.splice(index, 1); },
+    fetch: async (url, init) => {
+      const path = url.replace('http://localhost:3847', ''), body = init.body && JSON.parse(init.body);
+      requests.push({ path: path.split('?')[0], body, headers: init.headers });
+      if (!bridge) return answer(path.split('?')[0], body, init);
+      return fetch(`http://127.0.0.1:${bridge.port}${path}`, { ...init, signal: AbortSignal.any([init.signal, cut.signal]) });
+    }
+  });
+  vm.runInContext(SCRIPT, context);
+  t.after(() => cut.abort());
+  const self = {
+    delays, requests, element, receive,
+    clientId: vm.runInContext('clientId', context),
+    get target() { return self.clientId.slice(0, 6); },
+    text: () => element('statusText').textContent + '\n' + element('log').textContent,
+    connected: () => element('status').classes.has('connected'),
+    idle: () => vm.runInContext('!running', context),
+    press: id => element(id).onclick(),
+    count: path => requests.filter(item => item.path === path).length,
+    /** Waits for the panel's next pause, ends it and returns its length. */
+    async tick() { const timer = await until(() => timers.shift(), 'a pause of the panel'); timer.run(); return timer.ms; },
+    close: () => cut.abort(),
+    settings: () => receive({ type: 'settings', token })
+  };
+  receive({ type: 'context', document, page: 'Page 1', selection: 0 });
+  return self;
+}
+/** The panel wired to the real plugin code on the fake, as Figma would run them together. */
+function openPlugin(t, bridge, name) {
+  const fake = createFake();
+  fake.figma.root.name = name;
+  loadPlugin(fake, { key: bridge.token + '\n' });
+  const early = [];
+  let deliver = message => early.push(message);
+  for (const type of ['context', 'settings', 'result']) fake.ui.answer(type, message => { deliver(message); });
+  const panel = openPanel(t, { bridge, document: name, plugin: message => { fake.ui.send(message); } });
+  deliver = panel.receive;
+  early.forEach(deliver);
+  return { fake, panel };
+}
+const json = (status, data) => new Response(status === 204 ? null : JSON.stringify(data), { status });
+const refused = async () => { throw new TypeError('fetch failed'); };
+const forever = init => new Promise((resolve, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
+
+test('every response carries the version header, also when it is refused', async t => {
+  const bridge = await setup(t), base = `http://127.0.0.1:${bridge.port}`, good = { Authorization: `Bearer ${bridge.token}` };
+  for (const [path, headers, code] of [['/status', good, 200], ['/status', {}, 401], ['/nothing', good, 404], ['/next', good, 409], ['/status', { ...good, Origin: 'https://evil.example' }, 403]]) {
+    const response = await fetch(base + path, { headers });
+    assert.equal(response.status, code); assert.equal(response.headers.get('x-design-bridge'), VERSION);
+  }
+  assert.equal((await bridge.status()).version, VERSION);
+});
+
+test('without the key no endpoint does anything', async t => {
+  const bridge = await setup(t), token = key();
+  await bridge.connect(A, 'One');
+  for (const path of ['/connect', '/command', '/rotate', '/result', '/disconnect']) assert.equal((await bridge.call(path, { clientId: A, takeover: true, op: 'document' }, { token, target: 'aaaaaa' })).code, 401, path);
+  for (const path of ['/status', '/next?clientId=' + A, '/result/x']) assert.deepEqual(await bridge.call(path, undefined, { token }), { code: 401, error: 'Invalid connection key' }, path);
+  assert.equal((await bridge.status()).client.document, 'One');
+});
+
+test('rotate while a command is pending gives 409', async t => {
+  const bridge = await setup(t);
+  await bridge.connect(A, 'One');
+  const command = bridge.call('/command', { op: 'styles' }, { target: 'aaaaaa' });
+  const job = await bridge.next(A);
+  assert.equal((await bridge.call('/rotate', {})).code, 409);
+  const cli = await bridge.cli('rotate');
+  assert.equal(cli.code, 1); assert.match(cli.err, /pending/);
+  await bridge.call('/result', { clientId: A, id: job.id, result: { ok: true } });
+  assert.equal((await command).ok, true, 'the key did not change');
+});
+
+test('a command sent right after rotate is not delivered to the old panel', async t => {
+  const bridge = await setup(t, { commandTimeout: 200 }), old = bridge.token;
+  await bridge.connect(A, 'One');
+  const held = await bridge.poll(A);
+  assert.deepEqual(await bridge.call('/rotate', {}), { code: 200, rotated: true });
+  const command = await bridge.call('/command', { op: 'node.create' }, { target: 'aaaaaa' });
+  assert.equal(command.code, 503);
+  assert.deepEqual(await held.answer, { code: 204 }, 'the held poll ends without a command');
+  assert.equal((await bridge.next(A, { token: old })).code, 401);
+  assert.equal((await bridge.call('/connect', { clientId: A }, { token: old })).code, 401);
+});
+
+test('a request that began with the old key is refused when its body arrives after rotate', async t => {
+  const bridge = await setup(t), body = JSON.stringify({ clientId: A, document: 'Stale' });
+  const request = http.request({ host: '127.0.0.1', port: bridge.port, path: '/connect', method: 'POST', headers: { Authorization: `Bearer ${bridge.token}`, 'Content-Type': 'application/json', 'Content-Length': body.length } });
+  const answer = once(request, 'response');
+  request.write(body.slice(0, 5));
+  await until(() => bridge.requests.includes('/connect'), 'request');
+  await bridge.call('/rotate', {});
+  request.end(body.slice(5));
+  const [response] = await answer; response.resume();
+  assert.equal(response.statusCode, 401);
+  assert.equal((await bridge.status()).client, null);
+});
+
+test('key file with a trailing newline, CRLF or BOM is accepted; other content sends an empty key', async () => {
+  const token = key(), sent = async content => {
+    const fake = createFake();
+    await fake.figma.clientStorage.setAsync('design-bridge-token', key());
+    loadPlugin(fake, { key: content });
+    await fake.ui.send({ type: 'ready' });
+    assert.equal(await fake.figma.clientStorage.getAsync('design-bridge-token'), undefined, 'the key 0.2.0 stored is removed');
+    return fake.messages.find(message => message.type === 'settings').token;
+  };
+  for (const content of [token, token + '\n', token + '\r\n', '\uFEFF' + token, '\uFEFF' + token + '\r\n']) assert.equal(await sent(content), token);
+  for (const content of ['', undefined, token.slice(1), token + 'a', token.toUpperCase().replace(/^./, 'F'), `<p>${token}</p>`, token + '\n' + token]) assert.equal(await sent(content), '');
+});
+
+test('second client: 409 with the first document name; takeover works when idle and gets 409 while a command is pending', async t => {
+  const bridge = await setup(t);
+  await bridge.connect(A, 'One');
+  const held = await bridge.poll(A);
+  let answer = await bridge.connect(B, 'Two');
+  assert.equal(answer.code, 409); assert.equal(answer.document, 'One');
+  assert.equal((await bridge.connect(B, 'Two', { takeover: 'yes' })).code, 409, 'takeover must be true');
+  const command = bridge.call('/command', { op: 'styles' }, { target: 'aaaaaa' });
+  const job = await held.answer;
+  answer = await bridge.connect(B, 'Two', { takeover: true });
+  assert.equal(answer.code, 409); assert.equal(answer.document, 'One');
+  await bridge.call('/result', { clientId: A, id: job.id, result: { ok: true } });
+  assert.equal((await command).ok, true);
+  const idle = await bridge.poll(A);
+  assert.equal((await bridge.connect(B, 'Two', { takeover: true })).code, 200);
+  assert.deepEqual(await idle.answer, { code: 204 });
+  assert.equal((await bridge.next(A)).code, 409);
+  assert.equal((await bridge.connect(A, 'One')).document, 'Two', 'the replaced panel does not take it back');
+});
+
+test('a closed poll socket frees the connection at once', async t => {
+  const bridge = await setup(t);
+  await bridge.connect(A, 'One');
+  const held = await bridge.poll(A);
+  assert.equal((await bridge.status()).connected, true);
+  held.cut();
+  await until(async () => !(await bridge.status()).connected, 'release');
+  assert.equal((await bridge.call('/command', { op: 'styles' }, { target: 'aaaaaa' })).code, 503);
+  assert.equal((await bridge.connect(B, 'Two')).code, 200);
+});
+
+test('a waiting panel connects by itself after the first disconnects, and only a click takes over', async t => {
+  const bridge = await setup(t), first = openPanel(t, { bridge, document: 'One' });
+  first.settings();
+  await until(first.connected, 'first connection');
+  const second = openPanel(t, { bridge, document: 'Two' });
+  second.settings();
+  for (let i = 0; i < 3; i++) assert.equal(await second.tick(), 5000);
+  assert.match(second.text(), /Another document is connected\nConnected: One/);
+  assert.equal(second.element('takeover').hidden, false);
+  assert.equal((await bridge.status()).client.document, 'One');
+  assert.ok(second.requests.every(item => !item.body?.takeover), 'never takes over by itself');
+  first.press('connect');
+  await until(first.idle, 'first disconnected');
+  assert.equal(await second.tick(), 5000);
+  assert.equal(await second.tick(), 10000);
+  await until(second.connected, 'second connection');
+  assert.equal((await bridge.status()).client.document, 'Two');
+  assert.equal(second.element('takeover').hidden, true);
+  first.press('connect');
+  await until(() => !first.element('takeover').hidden, 'first waits');
+  first.press('takeover');
+  await until(first.connected, 'takeover');
+  assert.equal((await bridge.status()).client.document, 'One');
+  await second.tick();
+  await until(() => /Connected: One/.test(second.text()), 'second waits again');
+});
+
+test('a waiting panel connects after the other plugin is closed', async t => {
+  const bridge = await setup(t), first = openPanel(t, { bridge, document: 'One' });
+  first.settings();
+  await until(first.connected, 'first connection');
+  await until(async () => first.count('/next') > 0, 'poll');
+  const second = openPanel(t, { bridge, document: 'Two' });
+  second.settings();
+  await until(() => !second.element('takeover').hidden, 'second waits');
+  first.close();
+  await until(async () => !(await bridge.status()).connected, 'release');
+  assert.equal(await second.tick(), 5000);
+  await until(second.connected, 'second connection');
+});
+
+test('two callers: an old target gets 409 TARGET_CHANGED naming the new document, the current target is delivered', async t => {
+  const bridge = await setup(t), one = openPlugin(t, bridge, 'One');
+  await until(one.panel.connected, 'document 1');
+  const a = (await bridge.cli('status')).json;
+  assert.deepEqual(a, { connected: true, target: one.panel.target, document: 'One', page: { id: '0:1', name: 'Page 1' }, selection: [] });
+  one.panel.press('connect');
+  await until(one.panel.idle, 'document 1 left');
+  const two = openPlugin(t, bridge, 'Two');
+  await until(two.panel.connected, 'document 2');
+  const b = (await bridge.cli('status')).json;
+  assert.equal(b.document, 'Two'); assert.notEqual(b.target, a.target);
+  const file = join(bridge.dir, 'command.json');
+  writeFileSync(file, JSON.stringify({ op: 'node.create', kind: 'FRAME' }));
+  const stale = await bridge.cli('run', file, '--target', a.target);
+  assert.equal(stale.code, 1); assert.equal(stale.json.code, 'TARGET_CHANGED'); assert.equal(stale.json.document, 'Two');
+  assert.ok(!stale.out.includes(b.target), 'the refusal does not hand out the new target');
+  assert.equal(two.fake.figma.currentPage.children.length, 0);
+  const fresh = await bridge.cli('run', '--target', b.target, file);
+  assert.equal(fresh.code, 0, fresh.out + fresh.err);
+  assert.equal(two.fake.figma.currentPage.children.length, 1); assert.equal(one.fake.figma.currentPage.children.length, 0);
+  assert.equal((await bridge.cli('document')).json.target, b.target);
+  const missing = await bridge.call('/command', { op: 'styles' });
+  assert.equal(missing.code, 409); assert.equal(missing.document, 'Two'); assert.ok(!missing.error.includes(b.target));
+});
+
+test('a command without --target never leaves the CLI', async t => {
+  const bridge = await setup(t);
+  await bridge.connect(A, 'One');
+  bridge.requests.length = 0;
+  for (const args of [['selection'], ['styles'], ['variables'], ['fonts'], ['run', 'x.json'], ['export', '1:2', 'x.png'], ['handoff', '1:2', 'x'], ['styles', '--target']]) {
+    const result = await bridge.cli(...args);
+    assert.equal(result.code, 1); assert.equal(result.err, 'Run design-bridge status and pass its target with --target');
+  }
+  assert.deepEqual(bridge.requests, []);
+});
+
+test('the same panel reconnecting after a bridge restart keeps its target', async t => {
+  const bridge = await setup(t), { panel } = openPlugin(t, bridge, 'One');
+  await until(panel.connected, 'connection');
+  const before = (await bridge.cli('status')).json.target;
+  await bridge.close();
+  await until(() => !panel.connected(), 'outage');
+  await bridge.open();
+  await panel.tick();
+  await until(panel.connected, 'reconnection');
+  assert.equal((await bridge.cli('status')).json.target, before);
+});
+
+test('service restart during a command: /result gets 409, the panel reconnects and polls again, its button is enabled', async t => {
+  let finish;
+  const bridge = await setup(t);
+  const panel = openPanel(t, { bridge, plugin: (message, receive) => { if (message.type === 'command') finish = () => receive({ type: 'result', id: message.id, result: { ok: true } }); } });
+  panel.settings();
+  await until(panel.connected, 'connection');
+  const lost = bridge.call('/command', { op: 'styles' }, { target: panel.target }).catch(error => error);
+  await until(() => finish, 'command');
+  await bridge.close(); await lost; await bridge.open();
+  const polls = panel.count('/next');
+  finish();
+  await until(() => panel.count('/result') === 1 && !panel.connected(), 'refused result');
+  assert.equal(await panel.tick(), 1000);
+  await until(() => panel.connected() && panel.count('/next') > polls, 'poll');
+  assert.equal(panel.count('/result'), 1, 'the result was dropped, not repeated');
+  assert.equal(panel.element('connect').disabled, false); assert.equal(panel.element('connect').textContent, 'Disconnect');
+});
+
+test('a delivered command whose plugin vanished: 409 before commandTimeout; after it connect succeeds and result shows unknown', async t => {
+  const bridge = await setup(t, { commandTimeout: 150 });
+  await bridge.connect(A, 'One');
+  const command = bridge.call('/command', { op: 'node.create' }, { target: 'aaaaaa' });
+  const { id } = await bridge.next(A);
+  assert.equal((await bridge.connect(B, 'Two')).code, 409);
+  assert.equal((await bridge.connect(B, 'Two', { takeover: true })).code, 409);
+  assert.equal((await command).code, 504);
+  assert.equal((await bridge.call('/result/' + id)).pending, true);
+  assert.equal((await bridge.connect(B, 'Two')).code, 200);
+  assert.deepEqual((await bridge.cli('result', id)).json, { id, result: { ok: false, outcome: 'unknown' } });
+  assert.equal((await bridge.call('/result', { clientId: A, id, result: { ok: true } })).code, 409);
+  assert.equal((await bridge.status()).pending, null);
+});
+
+test('a command lost on the way to a live panel does not block the bridge after commandTimeout', async t => {
+  const bridge = await setup(t, { commandTimeout: 60, pollTimeout: 20 });
+  await bridge.connect(A, 'One');
+  const command = bridge.call('/command', { op: 'node.create' }, { target: 'aaaaaa' });
+  const { id } = await bridge.next(A);
+  assert.equal((await bridge.next(A)).code, 204, 'not redelivered');
+  assert.equal((await bridge.status()).pending.id, id);
+  assert.equal((await command).code, 504);
+  await bridge.next(A);
+  assert.equal((await bridge.status()).pending, null);
+  assert.equal((await bridge.call('/result/' + id)).result.outcome, 'unknown');
+});
+
+test('status while a command is pending returns the pending id and sends no command', async t => {
+  const bridge = await setup(t);
+  await bridge.connect(A, 'One');
+  const command = bridge.call('/command', { op: 'node.create' }, { target: 'aaaaaa' });
+  const { id } = await bridge.next(A);
+  bridge.requests.length = 0;
+  for (const args of [['status'], ['status', '--wait', '1']]) {
+    const result = await bridge.cli(...args);
+    assert.equal(result.code, 0); assert.equal(result.json.pending.id, id); assert.equal(result.json.connected, true);
+  }
+  assert.deepEqual(new Set(bridge.requests), new Set(['/status']));
+  await bridge.call('/result', { clientId: A, id, result: { ok: true } });
+  await command;
+});
+
+test('context never commits an undo step', async () => {
+  const fake = createFake(), plugin = loadPlugin(fake), { figma } = fake, commit = figma.commitUndo;
+  let undo = 0;
+  figma.commitUndo = () => { undo++; commit(); };
+  const frame = figma.createFrame(); frame.name = 'Card';
+  figma.currentPage.selection = [frame];
+  const result = await plugin.run({ op: 'context' });
+  assert.deepEqual(result.data, { document: 'Untitled', page: { id: '0:1', name: 'Page 1' }, selection: [{ id: frame.id, type: 'FRAME', name: 'Card' }] });
+  assert.equal(undo, 0);
+  await plugin.run({ op: 'node.create', kind: 'FRAME' });
+  assert.equal(undo, 2, 'the counter sees real commits');
+});
+
+test('status --wait returns as soon as a client connects and exits 1 on timeout', async t => {
+  const bridge = await setup(t);
+  assert.deepEqual((await bridge.cli('status')).json, { connected: false });
+  const late = await bridge.cli('status', '--wait', '0.3');
+  assert.equal(late.code, 1); assert.deepEqual(late.json, { connected: false });
+  assert.equal((await bridge.cli('status', '--wait', 'soon')).code, 1);
+  const began = Date.now(), waiting = bridge.cli('status', '--wait');
+  await until(() => bridge.requests.filter(path => path === '/status').length > 4, 'waiting');
+  openPlugin(t, bridge, 'One');
+  const result = await waiting;
+  assert.equal(result.code, 0); assert.equal(result.json.document, 'One');
+  assert.ok(Date.now() - began < 5000);
+});
+
+test('the panel connects by itself when a key is present, and asks for a new run when it is missing', async t => {
+  const paths = path => path === '/connect' ? json(200, { connected: true }) : null;
+  const token = key(), panel = openPanel(t, { token, fetch: (path, body, init) => paths(path) || forever(init) });
+  panel.settings();
+  await until(panel.connected, 'connection');
+  assert.deepEqual(panel.requests[0].body, { clientId: panel.clientId, document: 'Doc', page: 'Page 1', takeover: false });
+  assert.equal(panel.requests[0].headers.Authorization, 'Bearer ' + token);
+  const empty = openPanel(t, { token: '', fetch: refused });
+  empty.settings(); empty.press('connect'); await turn();
+  assert.match(empty.text(), /key is missing\nRun design-bridge start in a terminal, then run this plugin again/);
+  assert.equal(empty.requests.length, 0); assert.equal(empty.element('connect').disabled, false);
+});
+
+test('retry delays grow from 1 s and cap at 5 s', async t => {
+  let up = false;
+  const panel = openPanel(t, { fetch: (path, body, init) => !up ? refused() : path === '/connect' ? json(200, {}) : forever(init) });
+  panel.settings();
+  for (const ms of [1000, 2000, 4000, 5000, 5000]) assert.equal(await panel.tick(), ms);
+  await until(() => panel.delays.length === 6, 'another pause');
+  assert.match(panel.text(), /service is not running/);
+  up = true;
+  await panel.tick();
+  await until(panel.connected, 'connection');
+});
+
+test('no retry after a manual disconnect', async t => {
+  let up = false;
+  const panel = openPanel(t, { fetch: (path, body, init) => !up ? refused() : path === '/next' ? forever(init) : json(200, {}) });
+  panel.settings();
+  await until(() => panel.delays.length === 1, 'first pause');
+  panel.press('connect');
+  await until(panel.idle, 'stopped');
+  const count = panel.requests.length;
+  await turn(); await turn();
+  assert.equal(panel.requests.length, count); assert.match(panel.text(), /^Disconnected/);
+  up = true;
+  panel.press('connect');
+  await until(() => panel.count('/next') === 1, 'polling');
+  up = false; // the service dies as the user disconnects
+  panel.press('connect');
+  await until(panel.idle, 'stopped again');
+  await turn(); await turn();
+  assert.equal(panel.count('/next'), 1); assert.equal(panel.element('connect').textContent, 'Connect');
+});
+
+test('disconnecting during a command delivers its result first, then disconnects', async t => {
+  let finish;
+  const bridge = await setup(t);
+  const panel = openPanel(t, { bridge, plugin: (message, receive) => { if (message.type === 'command') finish = () => receive({ type: 'result', id: message.id, result: { ok: true, data: 7 } }); } });
+  panel.settings();
+  await until(panel.connected, 'connection');
+  const command = bridge.call('/command', { op: 'styles' }, { target: panel.target });
+  await until(() => finish, 'command');
+  panel.press('connect');
+  finish();
+  assert.equal((await command).data, 7);
+  await until(panel.idle, 'stopped');
+  assert.equal((await bridge.status()).client, null);
+});
+
+test('the panel stops on 401 and asks to run the plugin again', async t => {
+  for (const place of ['/connect', '/next', '/result']) {
+    const panel = openPanel(t, {
+      plugin: (message, receive) => { if (message.type === 'command') receive({ type: 'result', id: message.id, result: { ok: true } }); },
+      fetch: path => path === place ? json(401, { error: 'Invalid connection key' }) : path === '/next' ? json(200, { id: 'x', command: { op: 'styles' } }) : json(200, {})
+    });
+    panel.settings();
+    await until(() => /key has changed/.test(panel.text()), place);
+    await until(panel.idle, 'stopped'); await turn();
+    assert.equal(panel.count(place), 1); assert.deepEqual(panel.delays, []);
+    assert.match(panel.text(), /run this plugin again/); assert.equal(panel.element('connect').disabled, false);
+  }
+});
+
+test('a waiting panel delays 10 s after an outage, so the previous panel returns first', async t => {
+  let state = 'other';
+  const panel = openPanel(t, { fetch: (path, body, init) => {
+    if (state === 'down') return refused();
+    if (path === '/status') return json(200, { connected: state === 'other', client: state === 'other' ? { document: 'One' } : null });
+    if (path === '/connect') return state === 'other' ? json(409, { error: 'Another', document: 'One' }) : json(200, {});
+    return forever(init);
+  } });
+  panel.settings();
+  assert.equal(await panel.tick(), 5000);
+  state = 'down';
+  assert.equal(await panel.tick(), 5000);
+  for (const ms of [1000, 2000, 4000]) assert.equal(await panel.tick(), ms);
+  state = 'restarted';
+  assert.equal(await panel.tick(), 5000);
+  await until(() => panel.delays.at(-1) === 10000, 'the long pause');
+  assert.equal(panel.count('/connect'), 1, 'no attempt before the pause ends');
+  state = 'other'; // the previous panel came back meanwhile
+  assert.equal(await panel.tick(), 10000);
+  await until(() => panel.count('/connect') === 2, 'attempt');
+  assert.equal(await panel.tick(), 5000);
+  assert.equal(panel.connected(), false);
+});
+
+test('a late click on "Use this document" does not turn into a takeover after the next outage', async t => {
+  let accept, attempts = 0;
+  const panel = openPanel(t, { fetch: (path, body, init) => {
+    if (path === '/status') return json(200, { connected: false, client: {} });
+    if (path === '/next') return refused();
+    if (++attempts === 1) return json(409, { error: 'Another', document: 'One' });
+    return attempts === 2 ? new Promise(resolve => { accept = () => resolve(json(200, {})); }) : forever(init);
+  } });
+  panel.settings();
+  await panel.tick();
+  await until(() => accept, 'second attempt');
+  panel.press('takeover');
+  accept();
+  assert.equal(await panel.tick(), 1000);
+  await until(() => attempts === 3, 'attempt after the outage');
+  assert.equal(panel.requests.at(-1).body.takeover, false);
+});
+
+test('a restart with both panels open returns the connection to the same document', async t => {
+  const bridge = await setup(t), first = openPanel(t, { bridge, document: 'One' });
+  first.settings();
+  await until(first.connected, 'first connection');
+  const second = openPanel(t, { bridge, document: 'Two' });
+  second.settings();
+  await until(() => !second.element('takeover').hidden, 'second waits');
+  await bridge.close();
+  await until(() => !first.connected(), 'outage');
+  await bridge.open(); // so fast that the waiting panel never saw the service down
+  assert.equal(await second.tick(), 5000);
+  await until(() => second.delays.at(-1) === 10000, 'second lets the first one return');
+  await first.tick();
+  await until(first.connected, 'first is back');
+  await second.tick();
+  await until(() => /Connected: One/.test(second.text()), 'second waits again');
+  assert.equal((await bridge.status()).client.document, 'One');
+});
+
+test('the panel repeats /result only after a network error or 5xx, and replaces a result refused with 400', async t => {
+  const answers = [refused, () => json(500, {}), () => json(400, { error: 'Request exceeds 8 MiB' }), refused, () => json(200, {})], sent = [];
+  let jobs = 1, executed = 0;
+  const panel = openPanel(t, {
+    plugin: (message, receive) => { if (message.type === 'command') { executed++; receive({ type: 'result', id: message.id, result: { ok: true, data: 'large' } }); } },
+    fetch: (path, body, init) => {
+      if (path === '/next') return jobs-- > 0 ? json(200, { id: 'x', command: { op: 'styles' } }) : forever(init);
+      if (path === '/result') { sent.push(body.result); return answers.shift()(); }
+      return json(200, {});
+    }
+  });
+  panel.settings();
+  for (const ms of [1000, 2000, 4000]) assert.equal(await panel.tick(), ms);
+  await until(() => panel.count('/next') === 2, 'next poll');
+  assert.equal(executed, 1); assert.equal(sent.length, 5);
+  assert.deepEqual(sent.map(result => result.ok), [true, true, true, false, false]);
+  assert.match(sent[4].error, /exceeds 8 MiB.*inspect/);
+});
+
+test('the bridge answers an oversized result with 400 instead of cutting the connection', async t => {
+  const bridge = await setup(t);
+  await bridge.connect(A, 'One');
+  const command = bridge.call('/command', { op: 'export' }, { target: 'aaaaaa' });
+  const { id } = await bridge.next(A);
+  const answer = await bridge.call('/result', { clientId: A, id, result: { ok: true, data: 'x'.repeat(9 * 1024 * 1024) } });
+  assert.equal(answer.code, 400); assert.match(answer.error, /8 MiB/);
+  await bridge.call('/result', { clientId: A, id, result: { ok: false, error: 'short' } });
+  assert.equal((await command).error, 'short');
+});

@@ -6,37 +6,37 @@ Node.js 22+ i Figma desktop za Windows. Sam plugin i bridge nemaju npm pakete, b
 
 ## Pokretanje
 
-1. U ovom folderu pokreni `npm start` i ostavi proces uključen.
+1. U ovom folderu jednom pokreni `npm link`, zatim `design-bridge start` i ostavi proces uključen. Prvo pokretanje pravi ključ za povezivanje.
 2. U Figma desktop aplikaciji otvori dokument sa pravom izmene. Izaberi **Plugins → Development → Import plugin from manifest…**, otvori ovaj folder i izaberi **manifest.json**. Uvoz radiš samo jednom.
 3. Pokreni **Design Bridge**. Nalazi se među razvojnim pluginima; u novijem interfejsu dostupan je i u **Tools**.
-4. Unesi ključ prikazan prilikom pokretanja servisa i klikni **Poveži dokument**. Ključ se pamti lokalno, a menja se nakon ponovnog pokretanja servisa.
-5. Ostavi plugin otvoren dok radimo. Na kraju klikni **Prekini vezu**, a servis zaustavi sa Ctrl+C.
+4. Plugin se povezuje sam, bez unošenja ključa, i sam se vraća posle ponovnog pokretanja servisa. Ako prijavi da ključ nedostaje ili je promenjen, pokreni servis pa ponovo pokreni plugin.
+5. Ostavi plugin otvoren dok radimo. Na kraju klikni **Disconnect**, a servis zaustavi sa Ctrl+C.
 
 ```powershell
-npm start
+design-bridge start
 ```
 
 U drugom terminalu, ili kroz agentove alate:
 
 ```powershell
-node cli.mjs status
-node cli.mjs document
-node cli.mjs selection
-node cli.mjs run examples/starter.json
-node cli.mjs export 5:20 output/preview.png
+design-bridge status
+design-bridge document
+design-bridge selection --target ab12cd
+design-bridge run examples/starter.json --target ab12cd
+design-bridge export 5:20 output/preview.png --target ab12cd
 ```
 
-ID `5:20` u poslednjem primeru zameni stvarnim ID-jem iz rezultata. `npm demo` izvršava isti starter primer. Svako novo pokretanje primera pravi novi ekran i komponente; stilovi i varijable se ažuriraju po imenu.
+`ab12cd` zameni oznakom `target` iz odgovora na `status`. Oznaka pripada trenutno povezanom dokumentu; komanda bez nje ili sa oznakom drugog dokumenta (`TARGET_CHANGED`) se ne izvršava. `design-bridge status --wait` čeka da se plugin poveže. ID `5:20` u poslednjem primeru zameni stvarnim ID-jem iz rezultata. `npm run demo -- --target ab12cd` izvršava isti starter primer. Svako novo pokretanje primera pravi novi ekran i komponente; stilovi i varijable se ažuriraju po imenu.
 
 ## U sledećem projektu
 
-Plugin ne mora ponovo da se pravi ili uvozi. Otvori drugi Figma dokument, pokreni Design Bridge i poveži ga sa istim lokalnim servisom. Prvo prekini vezu u prethodnom dokumentu.
+Plugin ne mora ponovo da se pravi ili uvozi. Otvori drugi Figma dokument, pokreni Design Bridge i povezaće se sa istim lokalnim servisom. Dok je prethodni dokument povezan, novi panel čeka; klikni **Use this document** da preuzme vezu.
 
 Posle `npm link` u ovom folderu, agent može koristiti komandu `design-bridge` iz bilo kog projekta:
 
 ```powershell
-design-bridge document
-design-bridge run dizajn.json
+design-bridge status
+design-bridge run dizajn.json --target ab12cd
 ```
 
 Primer poruke za novi razgovor:
@@ -56,7 +56,7 @@ Izvori: [Figma Plugin Quickstart](https://developers.figma.com/docs/plugins/plug
 ## Prenos dizajna u kod
 
 ```powershell
-node cli.mjs handoff 5:20 output/moj-dizajn-v1
+design-bridge handoff 5:20 output/moj-dizajn-v1 --target ab12cd
 ```
 
 Komanda čita ceo izabrani frame, stvarne instance i njihove master komponente/varijante, stilove, varijable, tekstualne raspone i CSS koji vraća Figma. Zatim pravi paket sa `design.json`, referentnim `preview.png`, `tokens.css`, `tokens.tailwind.css`, mapom tokena i uputstvom. Folder mora biti nov; izvoz neće prepisati ranije izvezen ili ručno izmenjen kod. Ova operacija ne menja dizajn u Figmi i ne zahteva Dev Mode.
@@ -81,7 +81,7 @@ Otvori `http://127.0.0.1:5173`. `npm test` proverava React komponente, a `npm ru
 
 ## JSON komande
 
-`node cli.mjs run file.json` prima jednu komandu ili `batch` od 1–200 komandi. `ref` daje objektu ime koje ostale komande iste grupe koriste kao `$ime`. Izlazni `refs` sadrži stvarne Figma ID-jeve koje treba koristiti u narednim pozivima. Reference važe samo unutar jedne grupe i samo u poljima za ID; tekst koji počinje sa `$` ostaje tekst.
+`design-bridge run file.json --target ab12cd` prima jednu komandu ili `batch` od 1–200 komandi. `ref` daje objektu ime koje ostale komande iste grupe koriste kao `$ime`. Izlazni `refs` sadrži stvarne Figma ID-jeve koje treba koristiti u narednim pozivima. Reference važe samo unutar jedne grupe i samo u poljima za ID; tekst koji počinje sa `$` ostaje tekst.
 
 ```json
 {
@@ -126,6 +126,7 @@ Otvori `http://127.0.0.1:5173`. `npm test` proverava React komponente, a `npm ru
 
 | Operacija | Polja / rezultat |
 | --- | --- |
+| `context` | Ime dokumenta, stranica i izabrani elementi; koristi je `status`. |
 | `document` | Dokument, stranice, trenutna selekcija i prvih 200 korenskih elemenata aktivne stranice. |
 | `selection` | Izabrani elementi sa decom do dubine 2. |
 | `get` | `nodeId`, opcioni `depth` 0–5; najviše 500 potomaka. `truncated` označava nepotpun prikaz. |
@@ -165,16 +166,16 @@ Za svojstva cele komponente napravi property komandom `component.property`, pa n
 - Jedna grupa pravi granicu za Figma Undo. Grupa nije atomska transakcija: ako jedna operacija padne, prethodne ostaju primenjene. Rezultat navodi `failedIndex`, `completed`, `refs` i `mayHaveChanges`. Neispravan novokreirani element se uklanja; izmene postojećeg elementa mogu biti delimične.
 - Nakon greške prvo pročitaj dokument. Ne ponavljaj celu grupu automatski. Vrati je kroz Figma Undo ili popravi samo neuspeli deo.
 - Čitanje problematične komponente vraća dostupne podatke i `warnings`, tako da se konflikt može popraviti. Za prebacivanje varijante menjaj `Style` na instanci; promena vrednosti na glavnoj komponenti menja definiciju i može napraviti duplikat.
-- Ako odgovor kasni preko 60 sekundi nakon preuzimanja komande, ishod je nepoznat. Servis blokira nove komande do prijema rezultata. Koristi `node cli.mjs result <request-id>` i sačekaj. Rezultati poslednjih 50 komandi postoje samo u memoriji servisa.
+- Ako odgovor kasni preko 60 sekundi nakon preuzimanja komande, ishod je nepoznat. Servis blokira nove komande do prijema rezultata ili novog povezivanja, posle kog je ishod `unknown`. Koristi `design-bridge result <request-id>` i sačekaj. Rezultati poslednjih 50 komandi postoje samo u memoriji servisa.
 - Ako je plugin zatvoren tokom izvršavanja, rezultat može biti izgubljen. Proveri dokument pre ponovnog pokretanja servisa i bilo kakvog ponavljanja. Restart ne poništava izmene u Figmi.
-- Ako je port 3847 zauzet, proveri da li prethodni `npm start` još radi. Nemoj pokretati dva servisa.
+- Ako `design-bridge start` javi da port 3847 drži drugi program ili druga verzija, zaustavi taj proces. Ako servis već radi, komanda to javi i ne pokreće drugi.
 - Promene `plugin/code.js` i `plugin/ui.html` zahtevaju ponovno pokretanje plugina (ili Figma hot reload). Pre izmena koda prekini vezu kada nema aktivne komande.
 
 ## Opseg prve verzije
 
 Jedan aktivan dokument, sekvencijalne grupe, maksimalno 500 novih elemenata po komandi. HTTP tela su ograničena na 8 MiB, a izvoz na 1.5 MB pre JSON kodiranja. Nema proizvoljnog izvršavanja JavaScripta, cloud servisa, automatskog objavljivanja biblioteke ili naprednih prototip interakcija.
 
-Servis sluša samo na `127.0.0.1:3847`. Figma panel mu pristupa preko `localhost:3847`, dozvoljenog u manifestu. Svaki zahtev zahteva nasumičan lokalni ključ, uz proveru Host i Origin zaglavlja. Fajl `.bridge/session.json` sadrži taj ključ i izuzet je iz Gita; nemoj ga deliti ili kopirati u dokument. Figma i sam agent i dalje imaju sopstveni uobičajeni način obrade podataka.
+Servis sluša samo na `127.0.0.1:3847`. Figma panel mu pristupa preko `localhost:3847`, dozvoljenog u manifestu. Svaki zahtev zahteva nasumičan lokalni ključ, uz proveru Host i Origin zaglavlja. Ključ je trajan i stoji u fajlovima `.bridge/session.json` i `.bridge/key.html`, izuzetim iz Gita; nemoj ih deliti ili kopirati u dokument. `design-bridge rotate` ga menja; pokreni je jednom posle prelaska sa verzije 0.2.0, koja je ključ ispisivala u terminalu. Figma i sam agent i dalje imaju sopstveni uobičajeni način obrade podataka.
 
 ## Provera
 

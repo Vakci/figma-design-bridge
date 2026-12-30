@@ -12,7 +12,7 @@ test('authenticated command round trip, single-document ownership, no duplicate 
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => { server.closeAllConnections(); server.close(); });
   const base = `http://127.0.0.1:${server.address().port}`;
-  const call = (path, data, extra = {}) => fetch(base + path, { method: data === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...extra }, body: data === undefined ? undefined : JSON.stringify(data) });
+  const call = (path, data, extra = {}) => fetch(base + path, { method: data === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-Expect-Client': 'first', ...extra }, body: data === undefined ? undefined : JSON.stringify(data) });
   assert.equal((await fetch(base + '/status')).status, 401);
   assert.equal((await call('/status', undefined, { Origin: 'https://evil.example' })).status, 403);
   const badHost = await new Promise((resolve, reject) => {

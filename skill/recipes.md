@@ -76,7 +76,7 @@ Run the generator locally, then send its file through the existing CLI. Capture 
 
 ```powershell
 node output/prepare.mjs
-design-bridge run output/change-01.json
+design-bridge run output/change-01.json --target ab12cd   # target from design-bridge status
 ```
 
 Keep the current result envelope: single operations return `data`, batches return a `data` array, partial failures return `completed`; each can include `refs`. Do not assume old historical wrapper shapes such as `result.data` apply to a fresh CLI response.

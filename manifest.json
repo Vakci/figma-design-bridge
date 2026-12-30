@@ -4,7 +4,7 @@
   "api": "1.0.0",
   "editorType": ["figma"],
   "main": "plugin/code.js",
-  "ui": "plugin/ui.html",
+  "ui": { "main": "plugin/ui.html", "key": ".bridge/key.html" },
   "documentAccess": "dynamic-page",
   "networkAccess": {
     "allowedDomains": ["none"],

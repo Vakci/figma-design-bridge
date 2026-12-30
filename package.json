@@ -6,7 +6,7 @@
   "engines": { "node": ">=22" },
   "bin": { "design-bridge": "cli.mjs" },
   "scripts": {
-    "start": "node bridge.mjs",
+    "start": "node cli.mjs start",
     "test": "node --test test/*.test.mjs skill/scripts/*.test.mjs",
     "figma": "node cli.mjs",
     "demo": "node cli.mjs run examples/starter.json"
