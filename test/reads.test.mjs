@@ -178,7 +178,7 @@ test('document lists short items', async () => {
 test('styles and variables: hex colours, no defaults, filtered by part of the name', async () => {
   const plugin = starter(), read = async command => (await plugin.run(command)).data;
   const [ink, ...others] = await read({ op: 'styles', query: 'ink' });
-  assert.deepEqual(ink, { id: handoff.styles[0].id, type: 'PAINT', name: 'Bridge/Ink', paints: [{ type: 'SOLID', color: '#172622' }] }); assert.equal(others.length, 0);
+  assert.deepEqual(ink, { id: handoff.styles[0].id, type: 'PAINT', name: 'Bridge/Ink', paints: ['#172622'] }); assert.equal(others.length, 0);
   const [heading] = await read({ op: 'styles', query: 'HEADING' });
   assert.deepEqual(Object.keys(heading), ['id', 'type', 'name', 'fontName', 'fontSize', 'lineHeight']); assert.deepEqual(heading.lineHeight, { unit: 'PERCENT', value: 130 });
   assert.equal((await read({ op: 'styles' })).length, handoff.styles.length);
@@ -218,7 +218,7 @@ test('what styles returns goes back into style.upsert unchanged', async () => {
   await upsert('EFFECT', 'shadow', { effects: [{ type: 'DROP_SHADOW', color: { r: 0, g: 0, b: 0, a: 0.25 }, offset: { x: 0, y: 4 }, radius: 8, visible: true, blendMode: 'NORMAL' }] });
   await upsert('TEXT', 'body', { fontName: { family: 'Inter', style: 'Bold' }, fontSize: 16, letterSpacing: { unit: 'PIXELS', value: 1 } });
   const before = await read({ op: 'styles' });
-  assert.deepEqual(before[0].paints.slice(0, 3), [{ type: 'SOLID', color: '#11223380' }, { type: 'SOLID', visible: false, blendMode: 'MULTIPLY', color: '#FFFFFF' }, { type: 'SOLID', color: '#17262266', boundVariables: { color: { type: 'VARIABLE_ALIAS', id } } }]);
+  assert.deepEqual(before[0].paints.slice(0, 3), ['#11223380', { color: '#FFFFFF', visible: false, blendMode: 'MULTIPLY' }, { color: '#17262266', var: id }]);
   assert.deepEqual(before[1].paints, [], 'a style without paints says so');
   for (const { id: _id, type, name, ...props } of before) await upsert(type, 'copy of ' + name, props);
   const after = await read({ op: 'styles', query: 'copy of' });

@@ -65,7 +65,7 @@ test('plugin validates operations, cleans failed creations, resolves batch refs 
   assert.equal(page.children.length, count, 'same command ID cannot create twice');
   result = await run('bad', { op: 'node.create', kind: 'RECTANGLE', props: { id: 'overwritten' } });
   assert.equal(result.ok, false); assert.equal(page.children.length, count, 'invalid creation is cleaned up');
-  result = await run('partial', { op: 'batch', commands: [ { op: 'node.create', kind: 'RECTANGLE' }, { op: 'node.update', nodeId: '$missing', props: { x: 8 } } ] });
+  result = await run('partial', { op: 'batch', commands: [ { op: 'node.create', kind: 'RECTANGLE' }, { op: 'node.update', nodeId: '9:9', props: { x: 8 } } ] });
   assert.equal(result.ok, false); assert.equal(result.failedIndex, 1); assert.equal(result.completed.length, 1); assert.equal(result.mayHaveChanges, true);
   // Hex COLOR variables and non-Error throws must both round-trip.
   const collection = (await run('collection', { op: 'collection.upsert', name: 'Tokens' })).data;
@@ -154,7 +154,7 @@ test('plugin validates operations, cleans failed creations, resolves batch refs 
   ] });
   assert.equal(result.ok, true, result.error);
   assert.deepEqual(rangeCalls.map(c => c[0]), ['FontName', 'FontSize', 'Fills', 'TextStyleId'], 'font is set before size within a range');
-  assert.deepEqual(loadedFonts.slice(-2), [{ family: 'Inter', style: 'Regular' }, { family: 'Inter', style: 'Bold' }]);
+  assert.deepEqual(loadedFonts.slice(-3), [{ family: 'Inter', style: 'Regular' }, { family: 'Inter', style: 'Bold' }, { family: 'Inter', style: 'Regular' }], 'the last one belongs to the style');
   assert.equal(rangeCalls[2][3][0].color.r, 1);
   for (const ranges of [[{ start: 0, end: 12, fontSize: 1 }], [{ start: 3, end: 3 }], [{ start: 0, end: 2, opacity: 0.5 }], []]) {
     result = await run('bad-range-' + JSON.stringify(ranges), { op: 'text.range', nodeId: label.id, ranges });

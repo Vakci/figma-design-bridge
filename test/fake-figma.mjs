@@ -23,6 +23,7 @@ const RANGE = [...FONT_PROPS, 'fills', 'textStyleId', 'fillStyleId', 'hyperlink'
 const STYLED = { fills: 'fillStyleId', strokes: 'strokeStyleId', effects: 'effectStyleId', layoutGrids: 'gridStyleId' };
 const REFERENCES = { visible: 'BOOLEAN', characters: 'TEXT', mainComponent: 'INSTANCE_SWAP' };
 const BINDABLE = words('height width characters itemSpacing paddingLeft paddingRight paddingTop paddingBottom visible minWidth maxWidth minHeight maxHeight counterAxisSpacing strokeWeight opacity fontSize letterSpacing lineHeight paragraphSpacing paragraphIndent').concat(CORNERS, SIDES);
+const FONT_PARTS = { fontFamily: 'STRING', fontStyle: 'STRING', fontWeight: 'FLOAT' }; // bindable, but not properties of a node
 const BLEND = words('PASS_THROUGH NORMAL DARKEN MULTIPLY LINEAR_BURN COLOR_BURN LIGHTEN SCREEN LINEAR_DODGE COLOR_DODGE OVERLAY SOFT_LIGHT HARD_LIGHT DIFFERENCE EXCLUSION HUE SATURATION COLOR LUMINOSITY');
 const ENUMS = {
   blendMode: BLEND, layoutMode: words('NONE HORIZONTAL VERTICAL GRID'), layoutWrap: words('NO_WRAP WRAP'),
@@ -84,7 +85,7 @@ const KINDS = {
   COMPONENT_SET: kind('node', { ...FRAME, name: 'Component set', fills: [] }, COMPONENT_MEMBERS),
   INSTANCE: kind('node', { ...FRAME, name: 'Instance', isExposedInstance: false, componentProperties: {}, variantProperties: null }, [...FRAME_MEMBERS, 'mainComponent', 'getMainComponentAsync', 'setProperties']),
   PAINT_STYLE: kind('style', { ...STYLE, paints: [] }, words('id type remove')),
-  TEXT_STYLE: kind('style', { ...STYLE, ...FONT }, words('id type remove')),
+  TEXT_STYLE: kind('style', { ...STYLE, ...FONT, boundVariables: {} }, words('id type remove setBoundVariable')),
   EFFECT_STYLE: kind('style', { ...STYLE, effects: [] }, words('id type remove')),
   GRID_STYLE: kind('style', { ...STYLE, layoutGrids: [] }, words('id type remove')),
   VARIABLE: kind('variable', { name: '', resolvedType: '', variableCollectionId: '', valuesByMode: {}, scopes: ['ALL_SCOPES'] }, words('id remove setValueForMode')),
@@ -313,6 +314,8 @@ function build({ dynamicPage = true } = {}) {
     props[key] = value;
     const touched = [key, ...(LINKED[key] || [])].filter(name => name in props);
     for (const name of touched) { props[name] = value; if (props.boundVariables) delete props.boundVariables[name]; }
+    const aliases = ['fills', 'strokes'].includes(key) ? value.flatMap(item => item.type === 'SOLID' && item.boundVariables.color || []) : [];
+    if (aliases.length) props.boundVariables = { ...props.boundVariables, [key]: copy(aliases) }; // as the live fixtures show it
     for (const [whole, parts] of Object.entries(LINKED)) if (parts.includes(key) && whole in props) props[whole] = parts.every(part => props[part] === value) ? value : mixed;
     // From memory, not from the typings: a direct write detaches the style that supplied the value.
     if (STYLED[key] in props) props[STYLED[key]] = '';
@@ -377,7 +380,7 @@ function build({ dynamicPage = true } = {}) {
   }
   function textStyle(id) {
     if (id === '') return { textStyleId: '' };
-    const { name, description, ...values } = style(id, 'TEXT_STYLE');
+    const { name, description, boundVariables, ...values } = style(id, 'TEXT_STYLE');
     requireFont(values.fontName);
     return { ...values, textStyleId: id };
   }
@@ -469,15 +472,16 @@ function build({ dynamicPage = true } = {}) {
     async getCSSAsync(state) { return copy(state.css) || { width: state.props.width + 'px', height: state.props.height + 'px' }; },
     setBoundVariable(state, field, variable) {
       if (typeof variable === 'string') fail('in setBoundVariable: Cannot call with documentAccess: dynamic-page. Pass a Variable, not an id.');
-      if (!BINDABLE.includes(field) || !(field in state.props)) fail(`in setBoundVariable: "${field}" cannot be bound on ${state.kind}, or is not modelled`);
+      if (!(BINDABLE.includes(field) && field in state.props) && !(field in FONT_PARTS && 'fontName' in state.props)) fail(`in setBoundVariable: "${field}" cannot be bound on ${state.kind}, or is not modelled`);
       if (variable !== null) {
         const id = stateOf(variable, 'VARIABLE').id, type = variable.resolvedType, value = resolve(id);
-        const expected = { characters: 'STRING', visible: 'BOOLEAN' }[field] || 'FLOAT';
+        const expected = { characters: 'STRING', visible: 'BOOLEAN', ...FONT_PARTS }[field] || 'FLOAT';
         if (type !== expected) fail(`in setBoundVariable: "${field}" expects a ${expected} variable, received ${type}`);
         if (field === 'width' || field === 'height') { state.props[field] = value; moved(); }
+        else if (field in FONT_PARTS) { if (type === 'STRING') write(state, 'fontName', { ...state.props.fontName, [field === 'fontFamily' ? 'family' : 'style']: value }); }
         else write(state, field, ['lineHeight', 'letterSpacing'].includes(field) ? { unit: 'PIXELS', value } : value);
         const alias = { type: 'VARIABLE_ALIAS', id };
-        state.props.boundVariables = { ...state.props.boundVariables, [field]: field in FONT ? [alias] : alias };
+        state.props.boundVariables = { ...state.props.boundVariables, [field]: state.kind === 'TEXT' && (field in FONT || field in FONT_PARTS) ? [alias] : alias };
       } else if (state.props.boundVariables) delete state.props.boundVariables[field];
     },
     async setTextStyleIdAsync(state, id) {
@@ -584,6 +588,7 @@ function build({ dynamicPage = true } = {}) {
     // Follows the typings: "Reverts to the last `commitUndo()` state". Calling it again changes nothing more.
     triggerUndo() { items = copyItems(committed); if (!items.has(current)) current = live('0:0').children[0]; },
     async getNodeByIdAsync(id) { return items.has(id) && KINDS[live(id).kind].family === 'node' ? handle(id) : null; },
+    async getStyleByIdAsync(id) { return items.has(id) && KINDS[live(id).kind].family === 'style' ? handle(id) : null; },
     async setCurrentPageAsync(page) { current = stateOf(page, 'PAGE').id; loadedPages.add(current); emit('currentpagechange'); },
     createFrame: create('FRAME'), createRectangle: create('RECTANGLE'), createEllipse: create('ELLIPSE'), createText: create('TEXT'),
     createComponent: create('COMPONENT'), createLine: create('LINE'), createVector: create('VECTOR'), createSection: create('SECTION'),

@@ -1,10 +1,11 @@
 /* Figma sandbox: intentionally plain JavaScript, no build step or arbitrary code execution. */
 const NODE_PROPS = new Set(('name x y width height rotation visible locked opacity blendMode fills strokes strokeWeight strokeAlign strokeCap strokeJoin dashPattern cornerRadius topLeftRadius topRightRadius bottomLeftRadius bottomRightRadius effects clipsContent layoutMode primaryAxisSizingMode counterAxisSizingMode primaryAxisAlignItems counterAxisAlignItems paddingTop paddingRight paddingBottom paddingLeft itemSpacing counterAxisSpacing layoutWrap layoutAlign layoutGrow layoutPositioning layoutSizingHorizontal layoutSizingVertical minWidth maxWidth minHeight maxHeight constraints characters fontName fontSize textAlignHorizontal textAlignVertical textAutoResize lineHeight letterSpacing paragraphSpacing paragraphIndent textCase textDecoration textStyleId fillStyleId strokeStyleId effectStyleId layoutGrids gridStyleId isMask maskType strokesIncludedInLayout itemReverseZIndex strokeTopWeight strokeRightWeight strokeBottomWeight strokeLeftWeight textTruncation maxLines hyperlink constrainProportions').split(' '));
 const RANGE_PROPS = new Set('fontName fontSize fills textStyleId fillStyleId lineHeight letterSpacing textCase textDecoration hyperlink'.split(' '));
-const COMBINE = { 'node.group': ['group', 1], 'node.flatten': ['flatten', 1], UNION: ['union', 2], SUBTRACT: ['subtract', 2], INTERSECT: ['intersect', 2], EXCLUDE: ['exclude', 2] };
+const COMBINE = { 'node.group': 'group', 'node.flatten': 'flatten', UNION: 'union', SUBTRACT: 'subtract', INTERSECT: 'intersect', EXCLUDE: 'exclude' };
+const FONT_PROPS = 'fontName fontSize lineHeight letterSpacing paragraphSpacing paragraphIndent textCase textDecoration'.split(' ');
 const STYLE_PROPS = {
   PAINT: ['name', 'description', 'paints'],
-  TEXT: ['name', 'description', 'fontName', 'fontSize', 'lineHeight', 'letterSpacing', 'paragraphSpacing', 'paragraphIndent', 'textCase', 'textDecoration'],
+  TEXT: ['name', 'description', ...FONT_PROPS],
   EFFECT: ['name', 'description', 'effects'],
   GRID: ['name', 'description', 'layoutGrids']
 };
@@ -32,9 +33,42 @@ const PAINT_DEFAULTS = { visible: true, opacity: 1, blendMode: 'NORMAL' };
 // A part is left out when it equals its whole, whatever the whole is.
 const WHOLE = { strokeTopWeight: 'strokeWeight', strokeRightWeight: 'strokeWeight', strokeBottomWeight: 'strokeWeight', strokeLeftWeight: 'strokeWeight', topLeftRadius: 'cornerRadius', topRightRadius: 'cornerRadius', bottomLeftRadius: 'cornerRadius', bottomRightRadius: 'cornerRadius' };
 const PADDINGS = ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft'];
-const FIELDS = new Set([...NODE_PROPS, 'padding', 'parentId', 'component', 'componentProperties', 'componentPropertyDefinitions', 'variantProperties', 'boundVariables', 'absoluteBoundingBox', 'textSegments', 'childCount']);
+const partsOf = whole => Object.keys(WHOLE).filter(part => WHOLE[part] === whole);
+const PAINT_PROPS = ['fills', 'strokes', 'paints'];
+const FONT_BINDINGS = ['fontFamily', 'fontStyle', 'fontWeight']; // Parts of fontName, which only a variable can set.
+const NODE_INPUT = new Set([...NODE_PROPS, 'padding']);
+const RANGE_INPUT = new Set(['start', 'end', 'characters', ...RANGE_PROPS]);
+const HEX = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i;
+const FIELDS = new Set([...NODE_INPUT, 'parentId', 'component', 'componentProperties', 'componentPropertyDefinitions', 'variantProperties', 'boundVariables', 'absoluteBoundingBox', 'textSegments', 'childCount']);
+// What validate() checks per operation: field → an ID ('id'; 'id?' may be missing), a nonempty 'text', an 'object', any 'value',
+// a list of at least that many IDs (a number), one of the listed values (an array), or a form with its own check.
+const MADE = { parentId: 'id?', props: 'props', ref: 'ref' }, COMBINED = Object.assign({ nodeIds: 1 }, MADE);
+const OPERATIONS = {
+  context: {}, document: {}, selection: {}, styles: {}, variables: {}, fonts: { query: 'text' }, tree: { nodeId: 'id?' }, find: { in: 'id?', component: 'id?' },
+  get: { nodeId: 'id' }, export: { nodeId: 'id' }, handoff: { nodeId: 'id' },
+  'node.create': { parentId: 'id?', ref: 'node' },
+  'node.update': { nodeId: 'id', parentId: 'id?', props: 'props' },
+  'node.delete': { nodeId: 'id', confirm: [true] },
+  'node.clone': Object.assign({ nodeId: 'id' }, MADE),
+  'node.group': COMBINED, 'node.flatten': COMBINED,
+  'node.boolean': Object.assign({}, COMBINED, { nodeIds: 2, operation: ['UNION', 'SUBTRACT', 'INTERSECT', 'EXCLUDE'] }),
+  'node.ungroup': { nodeId: 'id' },
+  'image.create': Object.assign({ bytes: 'value' }, MADE),
+  'svg.create': Object.assign({ svg: 'text' }, MADE),
+  'text.range': { nodeId: 'id', ranges: 'ranges' },
+  'component.fromNode': { nodeId: 'id', ref: 'ref' },
+  'component.instance': Object.assign({ componentId: 'id' }, MADE),
+  'component.variants': Object.assign({ componentIds: 2 }, MADE),
+  'component.property': { nodeId: 'id', name: 'text', type: 'text' },
+  'instance.properties': { nodeId: 'id', properties: 'object' },
+  'style.upsert': { kind: Object.keys(STYLE_PROPS), name: 'text', props: 'props', ref: 'ref' },
+  'collection.upsert': { name: 'text', ref: 'ref' },
+  'variable.upsert': { collectionId: 'id', name: 'text', type: ['COLOR', 'FLOAT', 'STRING', 'BOOLEAN'], value: 'variable', ref: 'ref' },
+  'variable.bind': { nodeId: 'id', field: 'text', variableId: 'id|null' },
+  'page.create': { name: 'text', ref: 'ref' }, 'page.set': { nodeId: 'id' }, 'selection.set': { nodeIds: 0 }
+};
 function assert(condition, message) { if (!condition) throw new Error(message); }
-function object(value, label) { assert(value && typeof value === 'object' && !Array.isArray(value), label + ' must be an object'); }
+function isObject(value) { return !!value && typeof value === 'object' && !Array.isArray(value); }
 function required(value, label, maxLength) { assert(typeof value === 'string' && value.length > 0 && value.length <= (maxLength || 1000), label + ' must be a nonempty string'); return value; }
 function id(value, context) {
   required(value, 'id');
@@ -43,11 +77,7 @@ function id(value, context) {
   return context.refs[value.slice(1)];
 }
 function remember(ref, value, context) {
-  if (ref !== undefined) {
-    assert(typeof ref === 'string' && /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(ref), 'Invalid ref');
-    assert(!context.refs[ref], 'Duplicate ref: ' + ref);
-    context.refs[ref] = value.id;
-  }
+  if (ref !== undefined) context.refs[ref] = value.id;
   return value;
 }
 async function node(value, context) {
@@ -63,6 +93,16 @@ async function loadedNode(value, context) {
   if (page) await page.loadAsync();
   return result;
 }
+async function parentNode(value, context) {
+  const parent = await loadedNode(value, context);
+  assert('appendChild' in parent && parent.type !== 'DOCUMENT', 'Invalid parent');
+  return parent;
+}
+async function variableOf(value, context) {
+  const variable = await figma.variables.getVariableByIdAsync(id(value, context));
+  assert(variable, 'Variable not found: ' + value);
+  return variable;
+}
 /** What a mutating operation returns: the id, or the compact node when the command says "return": "node". */
 async function answer(value, command) { return command.return === 'node' ? compact(await snapshot(value, 0, { remaining: 0 })) : { id: value.id }; }
 async function answers(values, command) {
@@ -72,16 +112,37 @@ async function answers(values, command) {
 }
 function color(value) {
   if (typeof value !== 'string') return value;
-  assert(/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(value), 'Use #RRGGBB or #RRGGBBAA');
+  assert(HEX.test(value), 'Use #RRGGBB or #RRGGBBAA');
   return { r: parseInt(value.slice(1, 3), 16) / 255, g: parseInt(value.slice(3, 5), 16) / 255, b: parseInt(value.slice(5, 7), 16) / 255, a: value.length === 9 ? parseInt(value.slice(7, 9), 16) / 255 : 1 };
 }
-function paints(values) {
-  assert(Array.isArray(values), 'paints/fills/strokes must be arrays');
-  return values.map(paint => {
-    if (paint.type !== 'SOLID' || typeof paint.color !== 'string') return paint;
+/** A paint as Figma takes it. Accepts what compactPaint() returns, a bare variable ID or $ref, and native paints. */
+async function nativePaint(value, context) {
+  if (typeof value === 'string') value = value[0] === '#' ? { color: value } : { var: value };
+  if (value.type !== undefined && value.type !== 'SOLID') {
+    if (!Array.isArray(value.gradientStops)) return value;
+    const gradientStops = [];
+    for (const item of value.gradientStops) {
+      const stop = Object.assign({}, item.var !== undefined && { color: '#000000' }, item);
+      stop.color = color(stop.color);
+      if (item.var !== undefined) stop.boundVariables = { color: figma.variables.createVariableAlias(await variableOf(item.var, context)) };
+      delete stop.var;
+      gradientStops.push(stop);
+    }
+    return Object.assign({}, value, { gradientStops });
+  }
+  // Figma shows the colour of the variable; the paint only has to carry one.
+  const paint = Object.assign({ type: 'SOLID' }, value.var !== undefined && { color: '#000000' }, value);
+  delete paint.var;
+  if (typeof paint.color === 'string') {
     const c = color(paint.color);
-    return Object.assign({}, paint, { color: { r: c.r, g: c.g, b: c.b }, opacity: (paint.opacity === undefined ? 1 : paint.opacity) * c.a });
-  });
+    Object.assign(paint, { color: { r: c.r, g: c.g, b: c.b }, opacity: (value.opacity === undefined ? 1 : value.opacity) * c.a });
+  }
+  return value.var === undefined ? paint : figma.variables.setBoundVariableForPaint(paint, 'color', await variableOf(value.var, context));
+}
+async function nativePaints(values, context) {
+  const result = [];
+  for (const value of values) result.push(await nativePaint(value, context));
+  return result;
 }
 async function snapshot(value, depth, budget) {
   const result = { id: value.id, type: value.type, name: value.name };
@@ -293,14 +354,39 @@ async function loadFonts(target, fontName) {
     for (const font of fonts) await figma.loadFontAsync(font);
   } else if (target.fontName) await figma.loadFontAsync(target.fontName);
 }
-async function properties(target, props, context, allowed) {
-  props = props || {};
-  object(props, 'props');
+const isBinding = value => isObject(value) && 'var' in value;
+/** [side, value] of each padding, from a number, [vertical, horizontal] or [top, right, bottom, left]. */
+function paddingSides(value) {
+  const [top, right = top, bottom = top, left = right] = [].concat(value);
+  return [top, right, bottom, left].map((side, i) => [PADDINGS[i], side]);
+}
+const styleId = (value, context) => value === '' ? '' : id(value, context); // '' removes the style
+/** The text style to apply, with its font loaded, which Figma requires; null when there is none. */
+async function loadTextStyle(value, context) {
+  const style = value ? await figma.getStyleByIdAsync(id(value, context)) : null;
+  if (!style || style.type !== 'TEXT') return null; // Figma says what is wrong with the ID.
+  await figma.loadFontAsync(style.fontName);
+  return style;
+}
+/** Whether `source` already holds a value, as far as a compact read tells. */
+const holds = (source, key, value) => same(compactValue(key, source[key]), compactValue(key, value));
+async function properties(target, input, context) {
+  const props = {}, bound = {};
+  const put = (key, value) => { (isBinding(value) ? bound : props)[key] = value; };
+  input = input || {};
+  if (input.padding !== undefined) for (const [side, value] of paddingSides(input.padding)) put(side, value); // First, so that a named side wins.
+  for (const key of Object.keys(input)) if (key !== 'padding' && !(input[key] === 'MIXED' && partsOf(key).length)) put(key, input[key]);
+  for (const key of [...Object.keys(props), ...Object.keys(bound).filter(name => !FONT_BINDINGS.includes(name))]) assert(key in target, target.type + ' does not support ' + key);
+  const textStyle = await loadTextStyle(props.textStyleId, context);
+  if (props.textStyleId !== undefined) await target.setTextStyleIdAsync(styleId(props.textStyleId, context));
+  // Writing a value ends its style link or variable binding, rewriting a text drops its mixed styling, and a row gap needs a wrapping frame.
+  // So what is there already stays as it is, and a read can be written back.
+  const links = target.boundVariables || {};
   for (const key of Object.keys(props)) {
-    assert(allowed.has(key), 'Unsupported property: ' + key);
-    assert(key in target, target.type + ' does not support ' + key);
+    if (textStyle && FONT_PROPS.includes(key) ? holds(textStyle, key, props[key])
+      : key === 'componentPropertyReferences' ? same(target[key] || {}, props[key] || {}) // A layer of an instance reads {}, which Figma takes only inside a component.
+      : (['characters', 'counterAxisSpacing'].includes(key) || !PAINT_PROPS.includes(key) && [key, ...partsOf(key)].some(name => links[name])) && holds(target, key, props[key])) delete props[key];
   }
-  if (props.textStyleId !== undefined) await target.setTextStyleIdAsync(id(props.textStyleId, context));
   if ('fontName' in target) {
     await loadFonts(target, props.fontName);
     if (props.fontName) target.fontName = props.fontName;
@@ -308,35 +394,35 @@ async function properties(target, props, context, allowed) {
   if (props.width !== undefined || props.height !== undefined) {
     const width = props.width === undefined ? target.width : props.width;
     const height = props.height === undefined ? target.height : props.height;
-    assert(Number.isFinite(width) && width >= 0.01 && Number.isFinite(height) && height >= 0.01, 'Dimensions must be finite and positive');
+    assert(Number.isFinite(width) && width >= 0.01 && (height >= 0.01 && Number.isFinite(height) || target.type === 'LINE' && height === 0), 'Dimensions must be finite and positive');
     if (target.type === 'SECTION') target.resizeWithoutConstraints(width, height);
     else target.resize(width, height);
   }
   // Apply layout and text in a stable order; JSON property order must not determine the result.
-  const first = ['layoutMode', 'characters'];
+  const first = ['layoutMode', 'layoutWrap', 'characters'];
   for (const key of first) if (props[key] !== undefined) target[key] = props[key];
   const last = ['textAutoResize', 'primaryAxisSizingMode', 'counterAxisSizingMode', 'layoutSizingHorizontal', 'layoutSizingVertical'];
   for (const key of Object.keys(props)) {
     if (['width', 'height', 'fontName', 'textStyleId'].concat(first, last).includes(key)) continue;
     if (['fillStyleId', 'strokeStyleId', 'effectStyleId', 'gridStyleId'].includes(key)) {
-      await target['set' + key[0].toUpperCase() + key.slice(1) + 'Async'](props[key] === '' ? '' : id(props[key], context));
-    } else target[key] = ['fills', 'strokes', 'paints'].includes(key) ? paints(props[key]) : props[key];
+      await target['set' + key[0].toUpperCase() + key.slice(1) + 'Async'](styleId(props[key], context));
+    } else target[key] = PAINT_PROPS.includes(key) ? await nativePaints(props[key], context) : props[key];
   }
   for (const key of last) if (props[key] !== undefined) target[key] = props[key];
+  for (const key of Object.keys(bound)) {
+    const variable = await variableOf(bound[key].var, context);
+    try { target.setBoundVariable(key, variable); }
+    catch (error) { throw new Error(key + ': ' + error.message); }
+  }
 }
 async function create(spec, context, parent) {
-  object(spec, 'node');
-  assert(++context.created <= 500, 'At most 500 nodes per command');
-  assert(Object.prototype.hasOwnProperty.call(FACTORIES, spec.kind), 'Unsupported node kind: ' + spec.kind);
-  parent = parent || (spec.parentId ? await node(spec.parentId, context) : figma.currentPage);
-  assert('appendChild' in parent && parent.type !== 'DOCUMENT', 'Invalid parent');
+  parent = parent || (spec.parentId ? await parentNode(spec.parentId, context) : figma.currentPage);
   const created = figma[FACTORIES[spec.kind]]();
   try {
     parent.appendChild(created);
     remember(spec.ref, created, context);
-    await properties(created, spec.props, context, NODE_PROPS);
+    await properties(created, spec.props, context);
     if (spec.children !== undefined) {
-      assert(Array.isArray(spec.children), 'children must be an array');
       assert('appendChild' in created, 'This node cannot contain children');
       for (const child of spec.children) await create(child, context, created);
     }
@@ -357,18 +443,9 @@ async function localStyles() {
   return data;
 }
 async function localVariables() { return { collections: (await figma.variables.getLocalVariableCollectionsAsync()).map(collectionInfo), variables: (await figma.variables.getLocalVariablesAsync()).map(variableInfo) }; }
-/** A paint as style.upsert takes it: a solid colour is hex, a gradient or image keeps its native form. */
-function writablePaint(paint) {
-  const solid = paint.type === 'SOLID', result = {};
-  for (const key of Object.keys(paint)) {
-    if (paint[key] === PAINT_DEFAULTS[key] || solid && key === 'opacity' || key === 'boundVariables' && !Object.keys(paint[key]).length) continue;
-    result[key] = solid && key === 'color' ? hex(paint.color, paint.opacity) : rounded(paint[key], 1e6);
-  }
-  return result;
-}
 function compactStyle(style) {
   const result = {};
-  for (const key of Object.keys(style)) if (!same(style[key], DEFAULTS[key])) result[key] = key === 'paints' ? style.paints.map(writablePaint) : compactValue(key, style[key]);
+  for (const key of Object.keys(style)) if (!same(style[key], DEFAULTS[key])) result[key] = key === 'paints' ? style.paints.map(compactPaint) : compactValue(key, style[key]);
   return result;
 }
 /** Values as variable.upsert takes them: a hex colour, { alias: id }, or the plain value. */
@@ -432,24 +509,21 @@ async function handoff(root, context, maxNodes) {
   assert(JSON.stringify(data).length * 3 < 7000000, 'Handoff too large; export a smaller frame');
   return data;
 }
-async function combine(command, context, [factory, minimum]) {
-  assert(Array.isArray(command.nodeIds) && command.nodeIds.length >= minimum, 'nodeIds must list at least ' + minimum + ' node(s)');
+async function combine(command, context, factory) {
   const nodes = [];
   for (const nodeId of command.nodeIds) {
-    const target = await node(nodeId, context);
+    const target = await loadedNode(nodeId, context);
     assert(!['DOCUMENT', 'PAGE'].includes(target.type) && target.parent, 'Only scene nodes can be combined'); nodes.push(target);
   }
   assert(new Set(nodes.map(n => n.id)).size === nodes.length, 'Duplicate nodes');
-  const parent = command.parentId ? await node(command.parentId, context) : nodes[0].parent;
-  assert('appendChild' in parent && parent.type !== 'DOCUMENT', 'Invalid parent');
+  const parent = command.parentId ? await parentNode(command.parentId, context) : nodes[0].parent;
   if (command.index !== undefined) assert(Number.isInteger(command.index) && command.index >= 0 && command.index <= parent.children.length, 'Invalid child index');
   // Figma has already moved the sources; a later failure is covered by the command's Undo boundary.
   const result = figma[factory](nodes, parent, command.index);
-  await properties(result, command.props, context, NODE_PROPS);
+  await properties(result, command.props, context);
   return answer(remember(command.ref, result, context), command);
 }
 async function operation(command, context) {
-  object(command, 'command');
   const brief = value => answer(value, command);
   switch (command.op) {
     case 'handoff': {
@@ -520,14 +594,13 @@ async function operation(command, context) {
       const target = await node(command.nodeId, context);
       assert(target.type !== 'DOCUMENT' && target.type !== 'PAGE', 'Use page commands for pages');
       if (command.parentId) {
-        const parent = await node(command.parentId, context);
-        assert('appendChild' in parent && parent.type !== 'DOCUMENT', 'Invalid parent');
+        const parent = await parentNode(command.parentId, context);
         if (command.index !== undefined) {
           assert(Number.isInteger(command.index) && command.index >= 0 && command.index <= parent.children.length, 'Invalid child index');
           parent.insertChild(command.index, target);
         } else parent.appendChild(target);
       } else assert(command.index === undefined, 'index requires parentId');
-      await properties(target, command.props, context, NODE_PROPS);
+      await properties(target, command.props, context);
       return brief(target);
     }
     case 'node.delete': {
@@ -541,8 +614,8 @@ async function operation(command, context) {
       assert('clone' in original && !['DOCUMENT', 'PAGE'].includes(original.type), 'Cannot clone this node');
       const clone = original.clone();
       try {
-        if (command.parentId) (await node(command.parentId, context)).appendChild(clone);
-        await properties(clone, command.props, context, NODE_PROPS);
+        if (command.parentId) (await parentNode(command.parentId, context)).appendChild(clone);
+        await properties(clone, command.props, context);
         return await brief(remember(command.ref, clone, context));
       } catch (error) { clone.remove(); throw error; }
     }
@@ -551,23 +624,22 @@ async function operation(command, context) {
       assert(component.type === 'COMPONENT', 'Expected a COMPONENT');
       const instance = component.createInstance();
       try {
-        (command.parentId ? await node(command.parentId, context) : figma.currentPage).appendChild(instance);
-        await properties(instance, command.props, context, NODE_PROPS);
+        (command.parentId ? await parentNode(command.parentId, context) : figma.currentPage).appendChild(instance);
+        await properties(instance, command.props, context);
         if (command.componentProperties) instance.setProperties(command.componentProperties);
         return await brief(remember(command.ref, instance, context));
       } catch (error) { instance.remove(); throw error; }
     }
     case 'component.variants': {
-      assert(Array.isArray(command.componentIds) && command.componentIds.length >= 2, 'At least two components required');
       const components = [];
       for (const componentId of command.componentIds) {
         const component = await node(componentId, context);
         assert(component.type === 'COMPONENT', 'Expected a COMPONENT'); components.push(component);
       }
       assert(new Set(components.map(c => c.id)).size === components.length, 'Duplicate components');
-      const parent = command.parentId ? await node(command.parentId, context) : figma.currentPage;
+      const parent = command.parentId ? await parentNode(command.parentId, context) : figma.currentPage;
       const set = figma.combineAsVariants(components, parent);
-      await properties(set, command.props, context, NODE_PROPS);
+      await properties(set, command.props, context);
       return brief(remember(command.ref, set, context));
     }
     case 'component.property': {
@@ -578,18 +650,17 @@ async function operation(command, context) {
     }
     case 'instance.properties': {
       const instance = await node(command.nodeId, context);
-      assert(instance.type === 'INSTANCE', 'Expected instance'); object(command.properties, 'properties');
+      assert(instance.type === 'INSTANCE', 'Expected instance');
       instance.setProperties(command.properties); return brief(instance);
     }
     case 'style.upsert': {
-      assert(Object.prototype.hasOwnProperty.call(STYLE_PROPS, command.kind), 'Invalid style kind');
       required(command.name, 'name');
       const label = { PAINT: 'Paint', TEXT: 'Text', EFFECT: 'Effect', GRID: 'Grid' }[command.kind];
       const matches = (await figma['getLocal' + label + 'StylesAsync']()).filter(s => s.name === command.name);
       assert(matches.length <= 1, 'Ambiguous style name: ' + command.name);
       const style = matches[0] || figma['create' + label + 'Style']();
       try {
-        await properties(style, Object.assign({}, command.props || {}, { name: command.name }), context, new Set(STYLE_PROPS[command.kind]));
+        await properties(style, Object.assign({}, command.props || {}, { name: command.name }), context);
         remember(command.ref, style, context); return { id: style.id };
       } catch (error) { if (!matches.length) style.remove(); throw error; }
     }
@@ -606,7 +677,6 @@ async function operation(command, context) {
     }
     case 'variable.upsert': {
       required(command.name, 'name');
-      assert(['COLOR', 'FLOAT', 'STRING', 'BOOLEAN'].includes(command.type), 'Invalid variable type');
       const collection = await figma.variables.getVariableCollectionByIdAsync(id(command.collectionId, context));
       assert(collection, 'Collection not found');
       const matches = (await figma.variables.getLocalVariablesAsync()).filter(v => v.variableCollectionId === collection.id && v.name === command.name);
@@ -629,8 +699,7 @@ async function operation(command, context) {
     }
     case 'variable.bind': {
       const target = await node(command.nodeId, context);
-      const variable = command.variableId === null ? null : await figma.variables.getVariableByIdAsync(id(command.variableId, context));
-      assert(command.variableId === null || variable, 'Variable not found');
+      const variable = command.variableId === null ? null : await variableOf(command.variableId, context);
       if (['fills', 'strokes'].includes(command.field)) {
         const values = target[command.field];
         const index = command.index === undefined ? 0 : command.index;
@@ -652,7 +721,6 @@ async function operation(command, context) {
       await figma.setCurrentPageAsync(page); return brief(page);
     }
     case 'selection.set': {
-      assert(Array.isArray(command.nodeIds), 'nodeIds must be an array');
       const nodes = [];
       for (const nodeId of command.nodeIds) nodes.push(await node(nodeId, context));
       figma.currentPage.selection = nodes;
@@ -660,12 +728,9 @@ async function operation(command, context) {
       return command.return === 'node' ? answers(nodes, command) : { ids: nodes.map(n => n.id) };
     }
     case 'node.group': case 'node.flatten': return combine(command, context, COMBINE[command.op]);
-    case 'node.boolean': {
-      assert(Object.prototype.hasOwnProperty.call(COMBINE, command.operation) && !String(command.operation).startsWith('node.'), 'operation must be UNION, SUBTRACT, INTERSECT or EXCLUDE');
-      return combine(command, context, COMBINE[command.operation]);
-    }
+    case 'node.boolean': return combine(command, context, COMBINE[command.operation]);
     case 'node.ungroup': {
-      const target = await node(command.nodeId, context);
+      const target = await loadedNode(command.nodeId, context);
       assert('children' in target && !['DOCUMENT', 'PAGE', 'COMPONENT', 'COMPONENT_SET', 'INSTANCE'].includes(target.type), 'Ungroup a GROUP, FRAME or BOOLEAN_OPERATION');
       const { id: groupId } = target, children = figma.ungroup(target);
       return command.return === 'node' ? answers(children, command) : { id: groupId, childIds: children.map(n => n.id) };
@@ -673,20 +738,20 @@ async function operation(command, context) {
     case 'text.range': {
       const target = await node(command.nodeId, context);
       assert(target.type === 'TEXT', 'Expected a TEXT node');
-      assert(Array.isArray(command.ranges) && command.ranges.length > 0 && command.ranges.length <= 200, 'Supply 1–200 ranges');
       await loadFonts(target);
       for (const range of command.ranges) {
-        object(range, 'range');
         const { start, end } = range;
         assert(Number.isInteger(start) && Number.isInteger(end) && start >= 0 && start < end && end <= target.characters.length, 'Range must satisfy 0 <= start < end <= text length');
-        const keys = Object.keys(range).filter(k => k !== 'start' && k !== 'end').sort((a, b) => (b === 'fontName') - (a === 'fontName'));
+        // A read names the text of each part; it is a check here, not a replacement.
+        assert(range.characters === undefined || range.characters === target.characters.slice(start, end), 'characters of the range at ' + start + ' is not the text there; replace text with node.update');
+        const keys = Object.keys(range).filter(k => RANGE_PROPS.has(k)).sort((a, b) => (b === 'fontName') - (a === 'fontName'));
+        const style = await loadTextStyle(range.textStyleId, context);
         for (const key of keys) {
-          assert(RANGE_PROPS.has(key), 'Unsupported range property: ' + key);
           const setter = 'setRange' + key[0].toUpperCase() + key.slice(1);
-          if (key.endsWith('StyleId')) await target[setter + 'Async'](start, end, id(range[key], context));
-          else {
+          if (key.endsWith('StyleId')) await target[setter + 'Async'](start, end, styleId(range[key], context));
+          else if (!style || !FONT_PROPS.includes(key) || !holds(style, key, range[key])) { // As in properties(): the style stays linked.
             if (key === 'fontName') await figma.loadFontAsync(range[key]);
-            target[setter](start, end, key === 'fills' ? paints(range[key]) : range[key]);
+            target[setter](start, end, key === 'fills' ? await nativePaints(range[key], context) : range[key]);
           }
         }
       }
@@ -696,8 +761,8 @@ async function operation(command, context) {
       required(command.svg, 'svg', 1000000);
       const svg = figma.createNodeFromSvg(command.svg);
       try {
-        if (command.parentId) (await node(command.parentId, context)).appendChild(svg);
-        await properties(svg, command.props, context, NODE_PROPS);
+        if (command.parentId) (await parentNode(command.parentId, context)).appendChild(svg);
+        await properties(svg, command.props, context);
         return await brief(remember(command.ref, svg, context));
       } catch (error) { svg.remove(); throw error; }
     }
@@ -714,16 +779,157 @@ async function operation(command, context) {
     default: throw new Error('Unknown operation: ' + command.op);
   }
 }
+/** Up to three of the names, the most similar first; none when nothing is close. */
+function nearest(wrong, names) {
+  const word = clip(String(wrong), 40).toLowerCase(), ranked = [];
+  for (const name of names) {
+    const other = name.toLowerCase();
+    let row = Array.from({ length: other.length + 1 }, (_, i) => i); // edit distance
+    for (let i = 1; i <= word.length; i++) {
+      const next = [i];
+      for (let j = 1; j <= other.length; j++) next.push(Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (word[i - 1] === other[j - 1] ? 0 : 1)));
+      row = next;
+    }
+    const distance = word.length > 2 && other.includes(word) ? 1 : row[other.length];
+    if (distance <= Math.max(word.length, other.length) / 2) ranked.push([distance, name]);
+  }
+  return ranked.sort((a, b) => a[0] - b[0]).slice(0, 3).map(item => item[1]);
+}
+/**
+ * Refuses a batch that cannot succeed, before anything runs. Checks only what this file fixes: operations, required fields,
+ * property names, refs, the node limit and its own short forms. Which value or property a node takes is for Figma to say.
+ */
+function validate(commands) {
+  let index = 0, created = 0;
+  const later = new Map(), defined = new Map(); // ref → operation that makes it
+  const refuse = (field, message) => {
+    const { op } = Object(Object(commands)[index]);
+    throw Object.assign(new Error('Operation ' + index + (typeof op === 'string' && field !== 'op' ? ' (' + op + ')' : '') + ', ' + field + ': ' + message), { failedIndex: index, field });
+  };
+  const found = value => value === undefined ? 'missing' : 'found ' + clip(JSON.stringify(value), 24);
+  const close = (name, names, prefix) => { const list = nearest(name, names); return list.length ? '; nearest: ' + list.map(item => prefix + item).join(', ') : ''; };
+  const check = (passes, field, value, needed) => { if (!passes) refuse(field, found(value) + '; needs ' + needed); };
+  const reference = (value, field, needed) => {
+    check(typeof value === 'string' && value, field, value, needed || 'an ID or the $ref of an earlier operation');
+    if (value[0] !== '$' || defined.has(value.slice(1))) return;
+    const name = clip(value, 40), at = later.get(value.slice(1));
+    refuse(field, at === undefined ? name + ' is never defined' + close(value.slice(1), defined.keys(), '$') : name + ' is defined later' + (at === index ? ' in this operation' : ', by operation ' + at) + '; it has to come first');
+  };
+  const define = (ref, field) => {
+    if (ref === undefined) return;
+    check(typeof ref === 'string' && /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(ref), field, ref, 'a letter, then up to 63 letters, digits, - or _');
+    if (defined.has(ref)) refuse(field, quoted(ref, 40) + ' is already the ref of operation ' + defined.get(ref));
+    defined.set(ref, index);
+  };
+  const hexOrVariable = (value, field) => {
+    if (typeof value.color === 'string') check(HEX.test(value.color), field, value.color, '"#RRGGBB" or "#RRGGBBAA"');
+    if (value.var !== undefined) reference(value.var, field, 'a variable ID or $ref in "var"');
+  };
+  const paint = (value, field) => {
+    const needed = '"#RRGGBB", "#RRGGBBAA", a variable ID, a $ref, or an object with color, var or type';
+    if (typeof value === 'string' && /^(\$|VariableID:)/.test(value)) return reference(value, field);
+    if (typeof value === 'string') return check(HEX.test(value), field, value, needed);
+    check(isObject(value) && (value.color !== undefined || value.var !== undefined || value.type !== undefined), field, value, needed);
+    if (value.type === undefined || value.type === 'SOLID') hexOrVariable(value, field);
+    else if (Array.isArray(value.gradientStops)) value.gradientStops.forEach((stop, i) => { if (isObject(stop)) hexOrVariable(stop, field + '.gradientStops[' + i + ']'); });
+  };
+  const paints = (value, field) => {
+    check(Array.isArray(value), field, value, 'an array of paints');
+    value.forEach((item, i) => paint(item, field + '[' + i + ']'));
+  };
+  /** Fields whose names are fixed: node and style props, and the ranges of a text. */
+  const named = (values, names, at) => {
+    for (const key of Object.keys(values)) {
+      const value = values[key], field = at + '.' + clip(key, 40), binds = isBinding(value) && names !== RANGE_INPUT;
+      if (!names.has(key) && !(binds && names.has('fontName') && FONT_BINDINGS.includes(key))) {
+        const hint = { boundVariables: '; bind with {"<property>":{"var":"<variable ID>"}}', textSegments: '; give it to text.range as ranges' }[key] || close(key, names, '');
+        refuse(field, 'unknown property' + (hint || (names === NODE_INPUT ? '; get shows the names in use' : '; allowed: ' + [...names === RANGE_INPUT ? RANGE_PROPS : names].join(', '))));
+      }
+      if (value === 'MIXED' && !['name', 'characters', 'description'].includes(key)) {
+        const parts = partsOf(key);
+        if (!parts.length) refuse(field, '"MIXED" only marks a read; style the parts with text.range, which takes textSegments as ranges');
+        if (!parts.every(part => part in values)) refuse(field, '"MIXED" only marks a read; write ' + parts.join(', '));
+      } else if (PAINT_PROPS.includes(key)) paints(value, field);
+      else if (key === 'padding') {
+        const sides = [].concat(value);
+        check((!Array.isArray(value) || [2, 4].includes(sides.length)) && sides.every(side => Number.isFinite(side) || isBinding(side)), field, value, 'a number, [vertical, horizontal] or [top, right, bottom, left]');
+        for (const side of sides) if (isBinding(side)) reference(side.var, field);
+      } else if (binds) reference(value.var, field, 'a variable ID or $ref in "var"');
+      else if (key.endsWith('StyleId') && value !== '') reference(value, field, 'a style ID, a $ref, or "" for none');
+    }
+  };
+  const props = (value, names, at) => { if (value) { check(isObject(value), at, value, 'an object'); named(value, names, at); } };
+  const count = field => { if (++created > 500) refuse(field, 'node 501 of this batch; at most 500 fit, send the rest in another batch'); };
+  const nodeSpec = (spec, at) => {
+    check(isObject(spec), at.slice(0, -1), spec, 'an object with a kind');
+    count(at.slice(0, -1) || 'op');
+    check(Object.prototype.hasOwnProperty.call(FACTORIES, spec.kind), at + 'kind', spec.kind, Object.keys(FACTORIES).join(', '));
+    props(spec.props, NODE_INPUT, at + 'props');
+    define(spec.ref, at + 'ref');
+    if (spec.children === undefined) return;
+    check(Array.isArray(spec.children), at + 'children', spec.children, 'an array of nodes');
+    spec.children.forEach((child, i) => nodeSpec(child, at + 'children[' + i + '].'));
+  };
+  const ranges = (value, field) => {
+    check(Array.isArray(value) && value.length > 0 && value.length <= 200, field, value, 'an array of 1–200 ranges');
+    value.forEach((range, i) => {
+      const at = field + '[' + i + ']';
+      check(isObject(range), at, range, 'an object with start and end');
+      for (const key of ['start', 'end']) check(Number.isInteger(range[key]), at + '.' + key, range[key], 'a character offset');
+      named(range, RANGE_INPUT, at);
+    });
+  };
+  const forms = {
+    id: (value, field) => reference(value, field),
+    'id?': (value, field) => { if (value) reference(value, field); },
+    'id|null': (value, field) => { if (value !== null) reference(value, field, 'a variable ID, a $ref, or null to unbind'); },
+    text: (value, field) => check(typeof value === 'string' && value, field, value, 'a nonempty string'),
+    object: (value, field) => check(isObject(value), field, value, 'an object'),
+    value: (value, field) => check(value !== undefined, field, value, 'a value'),
+    props: (value, field, { op, kind }) => props(op === 'image.create' && value ? Object.assign({}, value, { fills: [] }) : value, op === 'style.upsert' ? new Set(STYLE_PROPS[kind]) : NODE_INPUT, field), // The image replaces fills.
+    ref: define,
+    node: (_value, _field, command) => nodeSpec(command, ''),
+    ranges,
+    variable: (value, field, { type }) => {
+      check(value !== undefined, field, value, 'a value');
+      if (value && value.alias) reference(value.alias, field + '.alias');
+      else if (type === 'COLOR' && typeof value === 'string') check(HEX.test(value), field, value, '"#RRGGBB", "#RRGGBBAA", an RGBA object or {"alias": id}');
+    }
+  };
+  if (!Array.isArray(commands) || !commands.length || commands.length > 200) refuse('commands', 'a batch needs an array of 1–200 commands');
+  commands.forEach((command, i) => {
+    const makes = Object(OPERATIONS[Object(command).op]).ref, specs = makes ? [command] : [];
+    for (const spec of specs) if (isObject(spec)) {
+      if (!later.has(spec.ref)) later.set(spec.ref, i);
+      if (makes === 'node' && Array.isArray(spec.children)) for (const child of spec.children) specs.push(child);
+    }
+  });
+  for (; index < commands.length; index++) {
+    const command = commands[index];
+    check(isObject(command), 'op', command, 'an object with an op');
+    if (command.op === 'batch') refuse('op', 'nested batches are unsupported');
+    if (!Object.prototype.hasOwnProperty.call(OPERATIONS, command.op)) refuse('op', found(command.op) + ', which is not an operation' + close(command.op, Object.keys(OPERATIONS), ''));
+    if (command.return !== undefined && command.return !== 'node') refuse('return', found(command.return) + '; return can only be "node"');
+    if (command.op === 'image.create') count('op');
+    const fields = OPERATIONS[command.op];
+    for (const field of Object.keys(fields)) {
+      const form = fields[field], value = command[field];
+      if (Array.isArray(form)) check(form.includes(value), field, value, form.join(', '));
+      else if (typeof form === 'number') {
+        check(Array.isArray(value) && value.length >= form, field, value, 'an array of at least ' + form + ' IDs');
+        value.forEach((item, i) => reference(item, field + '[' + i + ']'));
+      } else forms[form](value, field, command);
+    }
+  }
+}
 async function execute(command) {
-  const context = { refs: Object.create(null), created: 0 };
-  const results = [];
-  let index = 0, mutating = false;
+  const context = { refs: Object.create(null) };
+  const results = [], commands = command && command.op === 'batch' ? command.commands : [command];
+  try { validate(commands); }
+  catch (error) { return { ok: false, error: error.message, failedIndex: error.failedIndex, field: error.field, mayHaveChanges: false }; }
+  const mutating = commands.some(c => !READ_OPS.has(c.op));
+  let index = 0;
   try {
-    object(command, 'command');
-    const commands = command.op === 'batch' ? command.commands : [command];
-    assert(Array.isArray(commands) && commands.length > 0 && commands.length <= 200, 'Supply 1–200 commands');
-    for (const item of commands) { object(item, 'command'); required(item.op, 'op'); assert(item.op !== 'batch', 'Nested batches are unsupported'); assert(item.return === undefined || item.return === 'node', 'return can only be "node"'); }
-    mutating = commands.some(c => !READ_OPS.has(c.op));
     if (mutating) figma.commitUndo();
     for (; index < commands.length; index++) results.push(await operation(commands[index], context));
     return { ok: true, data: command.op === 'batch' ? results : results[0], refs: context.refs };

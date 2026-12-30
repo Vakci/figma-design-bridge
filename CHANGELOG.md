@@ -9,6 +9,9 @@
 - `get` and `selection` leave out defaults and shorten paints, padding and bindings; `get` takes `fields` and `raw: true`. Operations that change the document answer with `{ id }`, or with the node when the command says `"return": "node"`.
 - New reads: `tree` outlines a page or node with one line per node, `find` searches by name, type, text or component. Both say when they left something out.
 - `document`, `styles` and `variables` return short items with hex colours and `{ alias: id }`, which `style.upsert` and `variable.upsert` take back; `styles` and `variables` filter by `query`. `fonts` needs a `query` and returns at most 100 families.
+- Writes take what reads return: hex colours, variable IDs, `$ref` and `{ color, var }` as paints, and `padding`. `{ "var": id }` as a property value binds it at creation. Writing back a value that is already there keeps its variable or text style.
+- A batch is checked before it runs. An unknown operation or property, a missing field, or a `$ref` that is not defined yet is refused with `failedIndex` and `field`, and nothing changes.
+- Fixed: writing below a page that was not opened, applying a text style whose font was not loaded, and setting the width of a line.
 - A property that Figma fails to read is named in the node's `warnings`.
 - The agent skill lives in `skill/`.
 - A privacy scan runs with `npm test`.
