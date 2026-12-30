@@ -175,7 +175,7 @@ Za svojstva cele komponente napravi property komandom `component.property`, pa n
 
 Jedan aktivan dokument, sekvencijalne grupe, maksimalno 500 novih elemenata po komandi. HTTP tela su ograničena na 8 MiB, a izvoz na 1.5 MB pre JSON kodiranja. Nema proizvoljnog izvršavanja JavaScripta, cloud servisa, automatskog objavljivanja biblioteke ili naprednih prototip interakcija.
 
-Servis sluša samo na `127.0.0.1:3847`. Figma panel mu pristupa preko `localhost:3847`, dozvoljenog u manifestu. Svaki zahtev zahteva nasumičan lokalni ključ, uz proveru Host i Origin zaglavlja. Ključ je trajan i stoji u fajlovima `.bridge/session.json` i `.bridge/key.html`, izuzetim iz Gita; nemoj ih deliti ili kopirati u dokument. `design-bridge rotate` ga menja; pokreni je jednom posle prelaska sa verzije 0.2.0, koja je ključ ispisivala u terminalu. Figma i sam agent i dalje imaju sopstveni uobičajeni način obrade podataka.
+Servis sluša samo na `127.0.0.1:3847` i, gde postoji IPv6 loopback, na `[::1]:3847`; ne pokreće se ako tu adresu drži drugi program. Figma panel mu pristupa preko `localhost:3847`, dozvoljenog u manifestu. Svaki zahtev zahteva nasumičan lokalni ključ, uz proveru Host i Origin zaglavlja. Ključ je trajan i stoji u fajlovima `.bridge/session.json` i `.bridge/key.html`, izuzetim iz Gita; nemoj ih deliti ili kopirati u dokument. `design-bridge rotate` ga menja; pokreni je jednom posle prelaska sa verzije 0.2.0, koja je ključ ispisivala u terminalu. Figma i sam agent i dalje imaju sopstveni uobičajeni način obrade podataka.
 
 ## Provera
 

@@ -1,8 +1,9 @@
 import http from 'node:http';
+import net from 'node:net';
 import { once } from 'node:events';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createClient, targetOf, VERSION } from './client.mjs';
-import { loadOrCreateToken, newToken, readSession, writeSession } from './session.mjs';
+import { loadOrCreateToken, newToken, readSession, repairKeyFile, writeSession } from './session.mjs';
 
 const MAX_BODY = 8 * 1024 * 1024;
 const origins = new Set(['null', 'https://www.figma.com', 'https://figma.com']);
@@ -25,13 +26,17 @@ async function parse(req) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
+/** With `token: null` every request gets 503 until `useToken` is called. */
 export function createBridge({ token = newToken(), version = VERSION, commandTimeout = 60000, pollTimeout = 20000, onRotate = async () => {} } = {}) {
   // ponytail: one connected document and one in-flight command; add routing only for simultaneous files.
   let client = null;
   let poll = null;
   let job = null;
+  let rotating = false;
   const history = new Map();
-  let secret = Buffer.from(`Bearer ${token}`);
+  let secret;
+  function useToken(next) { token = next; secret = Buffer.from(`Bearer ${next}`); }
+  if (token) useToken(token);
   const authenticated = req => {
     const supplied = Buffer.from(req.headers.authorization || '');
     return supplied.length === secret.length && timingSafeEqual(supplied, secret);
@@ -61,7 +66,7 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
     reply(response, 204);
   }
   function deliver() {
-    if (!poll || !job || job.delivered) return;
+    if (!poll || !job || job.delivered || job.clientId !== client.clientId) return;
     job.delivered = true;
     clearTimeout(poll.timer);
     reply(poll.response, 200, { id: job.id, command: job.command });
@@ -70,8 +75,8 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Design-Bridge', version);
     const origin = req.headers.origin;
-    const expectedHost = `127.0.0.1:${server.address()?.port}`;
-    if (![expectedHost, `localhost:${server.address()?.port}`].includes(req.headers.host) || (origin && !origins.has(origin))) return reply(res, 403, { error: 'Origin or Host rejected' });
+    const hosts = ['127.0.0.1', 'localhost', '[::1]'].map(name => `${name}:${req.socket.localPort}`);
+    if (!hosts.includes(req.headers.host) || (origin && !origins.has(origin))) return reply(res, 403, { error: 'Origin or Host rejected' });
     if (origin) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
@@ -80,9 +85,10 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
       res.setHeader('Access-Control-Allow-Private-Network', 'true');
     }
     if (req.method === 'OPTIONS') return reply(res, 204);
+    if (!secret) return reply(res, 503, { error: 'Design Bridge is starting. Try again.' });
     if (!authenticated(req)) return reply(res, 401, { error: 'Invalid connection key' });
     try {
-      const url = new URL(req.url, `http://${expectedHost}`);
+      const url = new URL(req.url, `http://${hosts[0]}`);
       if (req.method === 'GET' && url.pathname === '/status') {
         return reply(res, 200, { version, connected: active(), client, pending: job && { id: job.id, delivered: job.delivered } });
       }
@@ -132,13 +138,18 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
       }
       if (req.method === 'POST' && url.pathname === '/rotate') {
         if (job) return reply(res, 409, { error: 'A command is still pending. Rotate the key when it finishes, or stop the bridge first.' });
-        const previous = secret, next = newToken();
-        // Refuse the old key before anything is awaited, so no request can slip in between.
-        secret = Buffer.from(`Bearer ${next}`);
+        if (rotating) return reply(res, 409, { error: 'The key is already being replaced.' });
+        const next = newToken();
+        rotating = true;
+        // The old key stays valid during the save: a panel that gets 401 stops for good.
+        try { await onRotate(next); }
+        catch (error) {
+          await onRotate(token).catch(() => {}); // Best effort: the files may already hold part of the new key.
+          return reply(res, 500, { error: 'The new key could not be saved: ' + error.message });
+        } finally { rotating = false; }
+        useToken(next);
         closePoll();
         client = null;
-        try { await onRotate(next); }
-        catch (error) { secret = previous; return reply(res, 500, { error: 'The new key could not be saved: ' + error.message }); }
         return reply(res, 200, { rotated: true });
       }
       if (req.method === 'POST' && url.pathname === '/command') {
@@ -147,8 +158,9 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
         if (!job && !active()) return reply(res, 503, { error: 'Open Design Bridge in Figma and connect first' });
         if (req.headers['x-expect-client'] !== targetOf(client.clientId)) return reply(res, 409, { error: `The target code does not belong to the connected document, ${JSON.stringify(client.document)}. Nothing was sent. Run design-bridge status and confirm the document before using its target.`, code: 'TARGET_CHANGED', document: client.document });
         if (job) return reply(res, 409, { error: 'A command is still pending. Inspect status; do not retry a mutation.', id: job.id });
+        if (rotating) return reply(res, 409, { error: 'The connection key is being replaced. Nothing was sent.' });
         const id = randomUUID();
-        job = { id, command, response: res, delivered: false, timer: setTimeout(() => {
+        job = { id, clientId: client.clientId, command, response: res, delivered: false, timer: setTimeout(() => {
           if (!job || job.id !== id) return;
           if (!job.delivered) { finish({ ok: false, error: 'Plugin did not collect the command; no changes made' }); return; }
           // Keep a delivered job until its result arrives or its panel is gone. Retrying could duplicate a design.
@@ -169,24 +181,54 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
   });
   server.on('close', () => { if (poll) clearTimeout(poll.timer); if (job) clearTimeout(job.timer); });
   server.requestTimeout = 30000;
-  return { server, token };
+  return { server, token, useToken };
+}
+
+async function listen(server, port, host) { server.listen(port, host); await once(server, 'listening'); }
+
+/** The panel calls localhost, which may resolve to ::1 first. Whatever answers there receives the key, so it must be this server. */
+async function listenOnIPv6(server) {
+  const { port } = server.address();
+  // The same options that http.Server gives its own sockets.
+  const second = net.createServer({ allowHalfOpen: true, noDelay: true }, socket => server.emit('connection', socket));
+  try { await listen(second, port, '::1'); }
+  catch (error) {
+    if (['EADDRNOTAVAIL', 'EAFNOSUPPORT'].includes(error.code)) return; // This machine has no IPv6 loopback.
+    throw new Error(`[::1]:${port} is already used by another program, which could receive the key from Figma (${error.code}). Stop it, then run design-bridge start.`);
+  }
+  server.on('close', () => second.close());
+}
+
+/** Replaces the stored key while no bridge runs. Holding the port proves that, and keeps one from starting with the old key. */
+export async function rotateOffline({ dir, port = 3847 }) {
+  const guard = net.createServer(socket => socket.destroy());
+  try { await listen(guard, port, '127.0.0.1'); }
+  catch (error) { throw new Error(`The key was not changed: port ${port} is in use (${error.code}). Stop the running bridge first, then run design-bridge rotate again.`); }
+  try { await writeSession(dir, newToken()); }
+  finally { await new Promise(resolve => guard.close(resolve)); }
 }
 
 /** Resolves to the running server, or to null when this folder's bridge already holds the port. */
 export async function start({ dir, port = 3847, log = console.log }) {
-  const { token, created } = await loadOrCreateToken(dir);
-  const { server } = createBridge({ token, onRotate: next => writeSession(dir, next) });
-  server.listen(port, '127.0.0.1');
-  try { await once(server, 'listening'); }
+  const { server, useToken } = createBridge({ token: null, onRotate: next => writeSession(dir, next) });
+  try { await listen(server, port, '127.0.0.1'); }
   catch (error) {
     if (error.code !== 'EADDRINUSE') throw error;
     if (!await readSession(dir)) throw new Error(`Port ${port} is already used by another program. Stop it, then run design-bridge start.`);
     await createClient({ dir, port }).status(); // Throws unless it is this version with this key.
+    await repairKeyFile(dir);
     log(`Design Bridge is already running on http://127.0.0.1:${port}`);
     return null;
   }
-  try { await writeSession(dir, token); }
-  catch (error) { server.close(); server.closeAllConnections(); throw error; }
+  let created;
+  try {
+    await listenOnIPv6(server);
+    // Only now: while the port was free, `rotate` could replace the stored key.
+    const stored = await loadOrCreateToken(dir);
+    created = stored.created;
+    await writeSession(dir, stored.token);
+    useToken(stored.token);
+  } catch (error) { server.close(); server.closeAllConnections(); throw error; }
   log(`Design Bridge is listening on http://127.0.0.1:${server.address().port}`);
   log(created ? 'A new key was created. Run the Design Bridge plugin in Figma; if it is already open, run it again.' : 'Run the Design Bridge plugin in Figma. It connects by itself.');
   log('Keep this process running. Stop with Ctrl+C.');

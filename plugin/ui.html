@@ -67,7 +67,13 @@
   async function mayConnect() {
     if (other === null || insist) return true;
     const now = await request('/status', undefined, AbortSignal.timeout(5000));
-    if (now.connected) { other = now.client.document; showWaiting(); await pause(5000); return false; }
+    // A command that outlived its deadline leaves `connected` false, but its document may still be working on it.
+    if (now.connected || now.pending) {
+      other = now.client.document;
+      showWaiting(now.pending && 'Its command has not finished yet, so this panel waits. "Use this document" works once that command ends or times out.');
+      await pause(5000);
+      return false;
+    }
     // The service knows no document: it was released, or the service restarted. Let the previous panel return first.
     if (!now.client) { show('Waiting for the previous document…', 'This panel connects in 10 seconds if that document does not return.'); await pause(10000); }
     return wanted;
@@ -107,7 +113,7 @@
       polling = new AbortController();
       const job = await request('/next?clientId=' + clientId, undefined, polling.signal).finally(() => { polling = null; });
       if (!job) continue;
-      show('Applying changes…', 'Command: ' + job.command.op);
+      show('Applying changes…', 'Command: ' + job.command.op + '\nWaiting for Figma to finish. Closing the plugin ends the wait.');
       const result = await new Promise(resolve => { pending = { id: job.id, resolve }; post({ type: 'command', id: job.id, command: job.command }); });
       await report(job.id, result);
       show('Connected', result.ok ? '✓ ' + job.command.op + ' finished.' : 'Error: ' + result.error + (result.mayHaveChanges ? '\nSome changes may have been applied. Check the document before repeating.' : ''));
@@ -136,7 +142,7 @@
     // Only a new run of the plugin can read a new key.
     if (!key) { show('The connection key is missing', RUN_AGAIN); return; }
     wanted = true; other = null; insist = false;
-    show('Connecting…', '');
+    show('Connecting…', pending ? undefined : ''); // A held command keeps its explanation.
     run();
   }
   async function disconnect() {

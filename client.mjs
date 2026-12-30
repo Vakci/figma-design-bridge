@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
-import { newToken, readSession, writeSession } from './session.mjs';
+import { readSession } from './session.mjs';
 
 export const VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
 export const targetOf = clientId => clientId.slice(0, 6);
 
-// `offline`: no bridge of this folder is running, as opposed to one that refused.
+// `offline`: no bridge was reached, as opposed to one that refused. One may still run when the stored key is gone.
 const offline = message => Object.assign(new Error(message), { offline: true });
 
 export function createClient({ dir, port = 3847 }) {
@@ -38,13 +38,8 @@ export function createClient({ dir, port = 3847 }) {
       return call('/command', { method: 'POST', body: command, headers: { 'X-Expect-Client': target }, timeout: 70000 });
     },
     async rotate() {
-      try {
-        const { status, data } = await call('/rotate', { method: 'POST' });
-        if (status !== 200) throw new Error(data.error);
-      } catch (error) {
-        if (!error.offline) throw error;
-        await writeSession(dir, newToken());
-      }
+      const { status, data } = await call('/rotate', { method: 'POST' });
+      if (status !== 200) throw new Error(data.error);
     }
   };
 }

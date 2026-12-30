@@ -4,7 +4,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { start } from './bridge.mjs';
+import { rotateOffline, start } from './bridge.mjs';
 import { createClient, targetOf } from './client.mjs';
 import { writeHandoff } from './handoff.mjs';
 
@@ -52,7 +52,11 @@ async function dispatch(action, args, { dir, port, log }) {
   const client = createClient({ dir, port });
   if (action === 'help') { log(HELP); return 0; }
   if (action === 'start') { await start({ dir, port, log }); return 0; }
-  if (action === 'rotate') { await client.rotate(); log('The key was changed. Run the Design Bridge plugin in Figma again.'); return 0; }
+  if (action === 'rotate') {
+    await client.rotate().catch(error => { if (!error.offline) throw error; return rotateOffline({ dir, port }); });
+    log('The key was changed. Run the Design Bridge plugin in Figma again.');
+    return 0;
+  }
   if (action === 'status') {
     const given = option('--wait'), wait = given === undefined ? 0 : Number(given || 60);
     if (!(wait >= 0)) throw new Error('--wait takes a number of seconds');

@@ -25,12 +25,21 @@ export async function loadOrCreateToken(dir) {
   return token ? { token, created: false } : { token: newToken(), created: true };
 }
 
+async function save(dir, name, content) {
+  const file = join(dir, name);
+  // An unchanged file is left alone, so Figma's hot reload has no reason to restart the plugin.
+  if (await read(file) !== content) await writeFile(file, content, { mode: 0o600 });
+}
+
 /** key.html first: session.json decides which key is valid, and the next start repairs key.html from it. */
 export async function writeSession(dir, token) {
   await mkdir(dir, { recursive: true });
-  for (const [name, content] of [['key.html', token], ['session.json', JSON.stringify({ token })]]) {
-    const file = join(dir, name);
-    // An unchanged file is left alone, so Figma's hot reload has no reason to restart the plugin.
-    if (await read(file) !== content) await writeFile(file, content, { mode: 0o600 });
-  }
+  await save(dir, 'key.html', token);
+  await save(dir, 'session.json', JSON.stringify({ token }));
+}
+
+/** Never writes session.json, so it cannot bring back a key that is being rotated away. */
+export async function repairKeyFile(dir) {
+  const token = await readSession(dir);
+  if (token) await save(dir, 'key.html', token);
 }

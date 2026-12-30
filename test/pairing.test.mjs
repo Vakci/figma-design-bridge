@@ -23,6 +23,8 @@ async function until(check, what) {
   for (const end = Date.now() + 5000; Date.now() < end; await turn()) { const value = await check(); if (value) return value; }
   assert.fail('Never happened: ' + what);
 }
+/** Moves the clock past the 30 s in which a silent panel counts as connected. */
+const silence = t => { const { now } = Date; t.mock.method(Date, 'now', () => now() + 31000); };
 const stop = server => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
 
 /** A bridge on an ephemeral port with its session folder, a direct HTTP client and the CLI pointed at both. */
@@ -58,6 +60,7 @@ async function setup(t, options = {}) {
   self.cli = async (...args) => {
     const out = [], err = [];
     const code = await main(args, { dir, port: self.port, log: line => out.push(line), error: line => err.push(line) });
+    assert.ok(![...out, ...err].join('\n').includes(self.token), args[0] + ' printed the key');
     return { code, err: err.join('\n'), out: out.join('\n'), get json() { return JSON.parse(out.join('\n')); } };
   };
   await writeSession(dir, self.token);
@@ -69,7 +72,11 @@ async function setup(t, options = {}) {
 /** The panel. `fetch` is a stub or a bridge from setup(); `plugin` answers the messages the panel posts. */
 function openPanel(t, { fetch: answer, bridge, plugin = () => {}, token = bridge ? bridge.token : key(), document = 'Doc' }) {
   const timers = [], delays = [], requests = [], elements = {};
-  const element = id => elements[id] ||= { textContent: '', hidden: false, disabled: false, classes: new Set(), classList: { toggle(name, on) { if (on) element(id).classes.add(name); else element(id).classes.delete(name); } } };
+  // Document names and errors are untrusted text, so writing markup throws.
+  const markup = { get() { throw new Error('The panel used markup'); }, set() { throw new Error('The panel wrote markup'); } };
+  const element = id => elements[id] ||= Object.defineProperties(
+    { textContent: '', hidden: false, disabled: false, classes: new Set(), classList: { toggle(name, on) { if (on) element(id).classes.add(name); else element(id).classes.delete(name); } } },
+    { innerHTML: markup, outerHTML: markup, insertAdjacentHTML: markup });
   const receive = message => context.window.onmessage({ data: { pluginMessage: message } });
   const cut = new AbortController();
   const context = vm.createContext({
@@ -80,7 +87,7 @@ function openPanel(t, { fetch: answer, bridge, plugin = () => {}, token = bridge
     clearTimeout: timer => { const index = timers.indexOf(timer); if (index >= 0) timers.splice(index, 1); },
     fetch: async (url, init) => {
       const path = url.replace('http://localhost:3847', ''), body = init.body && JSON.parse(init.body);
-      requests.push({ path: path.split('?')[0], body, headers: init.headers });
+      requests.push({ url, path: path.split('?')[0], body, headers: init.headers });
       if (!bridge) return answer(path.split('?')[0], body, init);
       return fetch(`http://127.0.0.1:${bridge.port}${path}`, { ...init, signal: AbortSignal.any([init.signal, cut.signal]) });
     }
@@ -352,6 +359,160 @@ test('a command lost on the way to a live panel does not block the bridge after 
   await bridge.next(A);
   assert.equal((await bridge.status()).pending, null);
   assert.equal((await bridge.call('/result/' + id)).result.outcome, 'unknown');
+});
+
+test('an undelivered command holds the connection for its document and is reported at the timeout', async t => {
+  const bridge = await setup(t, { commandTimeout: 300 });
+  await bridge.connect(A, 'One');
+  const command = bridge.call('/command', { op: 'node.create' }, { target: 'aaaaaa' });
+  const { id } = await until(async () => (await bridge.status()).pending, 'command');
+  silence(t);
+  for (const extra of [{}, { takeover: true }]) {
+    const answer = await bridge.connect(B, 'Two', extra);
+    assert.equal(answer.code, 409); assert.equal(answer.document, 'One');
+  }
+  assert.equal((await bridge.call('/result', { clientId: A, id, result: { ok: true } })).code, 409, 'no result for a command nobody received');
+  assert.deepEqual((await bridge.status()).pending, { id, delivered: false });
+  const answer = await command;
+  assert.equal(answer.code, 200); assert.equal(answer.ok, false); assert.match(answer.error, /did not collect the command; no changes made/);
+  assert.deepEqual((await bridge.call('/result/' + id)).result, { ok: false, error: answer.error });
+  assert.equal((await bridge.status()).pending, null);
+});
+
+test('a command is never delivered to a panel of another document', async t => {
+  const bridge = await setup(t);
+  await bridge.connect(A, 'One');
+  const command = bridge.call('/command', { op: 'node.create' }, { target: 'aaaaaa' });
+  const { id } = await until(async () => (await bridge.status()).pending, 'command');
+  silence(t);
+  // Whether the bridge lets the second document in is another test; here only what it receives matters.
+  await bridge.connect(B, 'Two', { takeover: true });
+  const cut = AbortSignal.timeout(200);
+  assert.equal((await bridge.next(B, { signal: cut }).catch(() => ({}))).command, undefined);
+  await bridge.connect(A, 'One', { takeover: true });
+  assert.equal((await bridge.next(A)).id, id);
+  await bridge.call('/result', { clientId: A, id, result: { ok: true } });
+  assert.equal((await command).ok, true);
+});
+
+test('/disconnect is refused from another client and during a command', async t => {
+  const bridge = await setup(t);
+  await bridge.connect(A, 'One');
+  assert.equal((await bridge.call('/disconnect', { clientId: B })).code, 409);
+  assert.equal((await bridge.status()).client.document, 'One');
+  const command = bridge.call('/command', { op: 'styles' }, { target: 'aaaaaa' });
+  const { id } = await bridge.next(A);
+  assert.equal((await bridge.call('/disconnect', { clientId: A })).code, 409);
+  assert.equal((await bridge.status()).client.document, 'One');
+  await bridge.call('/result', { clientId: A, id, result: { ok: true } });
+  assert.equal((await command).ok, true);
+  assert.equal((await bridge.call('/disconnect', { clientId: A })).code, 200);
+});
+
+test('only the whole target code is accepted', async t => {
+  const bridge = await setup(t);
+  await bridge.connect(A, 'One');
+  for (const target of ['a', 'aaaaa', 'aaaaaa1', A, 'AAAAAA']) assert.equal((await bridge.call('/command', { op: 'styles' }, { target })).code, 409, target);
+  assert.equal((await bridge.call('/command', { op: 'styles' }, { target: '' })).code, 409);
+  assert.equal((await bridge.status()).pending, null);
+});
+
+test('a waiting panel does not connect by itself while a command is pending, also after its timeout', async t => {
+  let finish;
+  const bridge = await setup(t, { commandTimeout: 100 });
+  const first = openPanel(t, { bridge, document: 'One', plugin: (message, receive) => { if (message.type === 'command') finish = () => receive({ type: 'result', id: message.id, result: { ok: true, data: 7 } }); } });
+  first.settings();
+  await until(first.connected, 'first connection');
+  const second = openPanel(t, { bridge, document: 'Two' });
+  second.settings();
+  await until(() => !second.element('takeover').hidden, 'second waits');
+  const command = bridge.call('/command', { op: 'node.create' }, { target: first.target });
+  await until(() => finish, 'command');
+  const { id, code } = await command;
+  assert.equal(code, 504);
+  for (let i = 0; i < 3; i++) assert.equal(await second.tick(), 5000);
+  await until(() => second.count('/status') === 3 && second.delays.length === 4, 'three looks');
+  assert.equal(second.count('/connect'), 1, 'only the attempt that made it wait');
+  assert.match(second.text(), /Connected: One\n.*has not finished yet.*"Use this document" works once that command ends or times out/);
+  assert.equal(second.element('takeover').hidden, false);
+  finish();
+  await until(async () => !(await bridge.status()).pending, 'result');
+  assert.deepEqual((await bridge.call('/result/' + id)).result, { ok: true, data: 7 });
+  await second.tick();
+  await until(() => /connects when that document disconnects/.test(second.text()), 'the usual reason again');
+});
+
+test('"Use this document" is refused while a command runs and works after its timeout', async t => {
+  const bridge = await setup(t, { commandTimeout: 400 });
+  const first = openPanel(t, { bridge, document: 'One' }); // its plugin never answers
+  first.settings();
+  await until(first.connected, 'first connection');
+  const second = openPanel(t, { bridge, document: 'Two' });
+  second.settings();
+  await until(() => !second.element('takeover').hidden, 'second waits');
+  const command = bridge.call('/command', { op: 'node.create' }, { target: first.target });
+  await until(() => /Applying/.test(first.text()), 'command');
+  second.press('takeover');
+  await until(() => /running a command\. Try again/.test(second.text()), 'refusal');
+  assert.equal((await bridge.status()).client.document, 'One');
+  assert.equal((await command).code, 504);
+  second.press('takeover');
+  await until(second.connected, 'takeover');
+  assert.equal((await bridge.status()).client.document, 'Two');
+});
+
+test('while Figma holds a command the panel says so, also after its buttons are pressed', async t => {
+  let finish;
+  const bridge = await setup(t);
+  const panel = openPanel(t, { bridge, plugin: (message, receive) => { if (message.type === 'command') finish = () => receive({ type: 'result', id: message.id, result: { ok: true } }); } });
+  panel.settings();
+  await until(panel.connected, 'connection');
+  const command = bridge.call('/command', { op: 'styles' }, { target: panel.target }), waits = /Command: styles\nWaiting for Figma to finish\. Closing the plugin ends the wait\./;
+  await until(() => finish, 'command');
+  assert.match(panel.text(), waits);
+  for (const title of [/^Disconnecting…/, /^Connecting…/]) { panel.press('connect'); await turn(); assert.match(panel.text(), title); assert.match(panel.text(), waits); }
+  assert.deepEqual(panel.delays, [], 'no timer gives up on the command');
+  finish();
+  assert.equal((await command).ok, true);
+  await until(() => /finished/.test(panel.text()), 'connected again');
+  assert.doesNotMatch(panel.text(), /Waiting for Figma/);
+});
+
+test('a refused /disconnect keeps the poll, so the command on its way is executed and reported', async t => {
+  let deliver, executed = 0;
+  const panel = openPanel(t, {
+    plugin: (message, receive) => { if (message.type === 'command') { executed++; receive({ type: 'result', id: message.id, result: { ok: true } }); } },
+    fetch: (path, body, init) => {
+      if (path === '/next') return Promise.race([forever(init), new Promise(resolve => { deliver = () => resolve(json(200, { id: 'x', command: { op: 'styles' } })); })]);
+      return path === '/disconnect' && !executed ? json(409, { error: 'Wait for the current command' }) : json(200, {});
+    }
+  });
+  panel.settings();
+  await until(() => deliver, 'poll');
+  panel.press('connect');
+  await until(() => panel.count('/disconnect') === 1, 'refusal'); await turn(); await turn();
+  deliver();
+  await until(panel.idle, 'stopped');
+  assert.equal(executed, 1); assert.equal(panel.count('/result'), 1); assert.equal(panel.count('/disconnect'), 2);
+});
+
+test('the panel sends the key only in the Authorization header', async t => {
+  const bridge = await setup(t), first = openPanel(t, { bridge, document: 'One', plugin: (message, receive) => { if (message.type === 'command') receive({ type: 'result', id: message.id, result: { ok: true } }); } });
+  first.settings();
+  await until(first.connected, 'connection');
+  const second = openPanel(t, { bridge, document: 'Two' });
+  second.settings();
+  await second.tick();
+  await until(() => second.count('/status') === 1, 'look');
+  await bridge.call('/command', { op: 'styles' }, { target: first.target });
+  first.press('connect');
+  await until(first.idle, 'disconnected');
+  const requests = [...first.requests, ...second.requests];
+  assert.deepEqual(new Set(requests.map(item => item.path)), new Set(['/connect', '/next', '/status', '/result', '/disconnect']));
+  for (const { url, body, headers } of requests) {
+    assert.ok(!url.includes(bridge.token) && !JSON.stringify(body || '').includes(bridge.token), url.split('?')[0]);
+    assert.equal(headers.Authorization, 'Bearer ' + bridge.token);
+  }
 });
 
 test('status while a command is pending returns the pending id and sends no command', async t => {
