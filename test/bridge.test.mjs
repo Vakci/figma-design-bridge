@@ -71,7 +71,9 @@ test('plugin validates operations, cleans failed creations, resolves batch refs 
   const collection = (await run('collection', { op: 'collection.upsert', name: 'Tokens' })).data;
   result = await run('hexvar', { op: 'variable.upsert', collectionId: collection.id, name: 'color/canvas', type: 'COLOR', value: '#F3F4F6' });
   assert.equal(result.ok, true, result.error);
-  assert.deepEqual(Object.keys(result.data.valuesByMode[collection.defaultModeId]), ['r', 'g', 'b', 'a']);
+  assert.deepEqual(result.data, { id: result.data.id });
+  const { collections, variables } = (await run('read-variables', { op: 'variables' })).data;
+  assert.deepEqual(Object.keys(variables[0].valuesByMode[collections[0].defaultModeId]), ['r', 'g', 'b', 'a']);
   figma.variables.createVariable = () => { throw 'plain string failure'; };
   result = await run('strerr', { op: 'variable.upsert', collectionId: collection.id, name: 'color/other', type: 'COLOR', value: '#000000' });
   assert.equal(result.ok, false); assert.equal(result.error, 'plain string failure', 'non-Error throws keep their message');
@@ -79,7 +81,7 @@ test('plugin validates operations, cleans failed creations, resolves batch refs 
   assert.equal(result.ok, false); assert.ok(await has(boxId));
   let conversions = 0;
   spy(figma, 'createComponentFromNode', () => { conversions++; });
-  result = await run('convert', { op: 'component.fromNode', nodeId: boxId, ref: 'converted' });
+  result = await run('convert', { op: 'component.fromNode', nodeId: boxId, ref: 'converted', return: 'node' });
   assert.equal(result.ok, true); assert.equal(result.refs.converted, boxId);
   assert.equal(result.data.name, 'Box'); assert.equal(result.data.x, 20);
   result = await run('convert-again', { op: 'component.fromNode', nodeId: boxId });
@@ -93,7 +95,7 @@ test('plugin validates operations, cleans failed creations, resolves batch refs 
   assert.equal(result.ok, true); assert.equal(order()[0], boxId);
   const { propertyName } = (await run('property', { op: 'component.property', nodeId: boxId, name: 'Checked', type: 'BOOLEAN', defaultValue: true })).data;
   const layer = (await run('layer', { op: 'node.create', kind: 'RECTANGLE', parentId: boxId })).data;
-  result = await run('property-reference', { op: 'node.update', nodeId: layer.id, props: { componentPropertyReferences: { visible: propertyName } } });
+  result = await run('property-reference', { op: 'node.update', nodeId: layer.id, props: { componentPropertyReferences: { visible: propertyName } }, return: 'node' });
   assert.equal(result.ok, true, result.error); assert.equal(result.data.componentPropertyReferences.visible, propertyName);
   Object.defineProperty(box, 'variantProperties', { get() { throw new Error('Component set has existing errors'); } });
   result = await run('inspect-broken-variant', { op: 'get', nodeId: boxId });
@@ -108,7 +110,7 @@ test('plugin validates operations, cleans failed creations, resolves batch refs 
   assert.equal(result.ok, false); assert.equal(result.mayHaveChanges, false);
   let imageCalls = 0;
   spy(figma, 'createImage', bytes => { imageCalls++; assert.deepEqual(Array.from(bytes), [137, 80, 78, 71]); });
-  result = await run('image', { op: 'image.create', bytes: [137, 80, 78, 71], ref: 'photo', props: { name: 'Hero photo', width: 640, height: 480 } });
+  result = await run('image', { op: 'image.create', bytes: [137, 80, 78, 71], ref: 'photo', props: { name: 'Hero photo', width: 640, height: 480 }, return: 'node' });
   assert.equal(result.ok, true); assert.ok(figma.getImageByHash((await figma.getNodeByIdAsync(result.refs.photo)).fills[0].imageHash));
   assert.equal(result.data.width, 640); assert.equal(result.data.height, 480);
   for (const bytes of [[], [-1], [256], [1.5], ['1'], new Array(1500001).fill(0)]) {
@@ -123,9 +125,9 @@ test('plugin validates operations, cleans failed creations, resolves batch refs 
   assert.equal(result.ok, false);
   const make = () => figma.createRectangle();
   result = await run('group', { op: 'batch', commands: [
-    { op: 'node.group', nodeIds: [make().id, make().id], ref: 'g', props: { name: 'Pair' } },
-    { op: 'node.boolean', operation: 'UNION', nodeIds: ['$g', make().id], ref: 'u' },
-    { op: 'node.flatten', nodeIds: ['$u'], ref: 'v' }
+    { op: 'node.group', nodeIds: [make().id, make().id], ref: 'g', props: { name: 'Pair' }, return: 'node' },
+    { op: 'node.boolean', operation: 'UNION', nodeIds: ['$g', make().id], ref: 'u', return: 'node' },
+    { op: 'node.flatten', nodeIds: ['$u'], ref: 'v', return: 'node' }
   ] });
   assert.equal(result.ok, true, result.error); assert.equal(result.data[0].name, 'Pair');
   assert.equal(result.data[1].type, 'BOOLEAN_OPERATION'); assert.equal(result.data[2].type, 'VECTOR');
@@ -137,7 +139,7 @@ test('plugin validates operations, cleans failed creations, resolves batch refs 
   assert.equal(result.ok, false);
   const g2 = figma.group([a, b], page).id;
   result = await run('ungroup', { op: 'node.ungroup', nodeId: g2 });
-  assert.equal(result.ok, true); assert.equal(result.data.length, 2); assert.ok(!await has(g2));
+  assert.equal(result.ok, true); assert.deepEqual(result.data, { id: g2, childIds: [a.id, b.id] }); assert.ok(!await has(g2));
   result = await run('ungroup-page', { op: 'node.ungroup', nodeId: page.id });
   assert.equal(result.ok, false);
   const createLabel = async () => (await run('label-' + page.children.length, { op: 'node.create', kind: 'TEXT', props: { characters: 'Hello world', fontSize: 16 } })).data.id;

@@ -675,7 +675,7 @@ function build({ dynamicPage = true } = {}) {
   };
 
   // --- rebuilding from captured snapshots ---
-  const STRUCTURE = new Set(words('id type parentId children childCount truncated textSegments warnings absoluteBoundingBox componentPropertyDefinitions css mainComponentId componentSetId'));
+  const STRUCTURE = new Set(words('id type parentId children childCount truncated textSegments warnings absoluteBoundingBox componentPropertyDefinitions css mainComponent mainComponentId componentSetId'));
   function plant(raw, parent, mains) {
     if (!KINDS[raw.type] || ['DOCUMENT', 'PAGE'].includes(raw.type)) fail('fromRaw: cannot rebuild type ' + raw.type);
     const state = add(raw.type, {}, raw.id);
@@ -687,7 +687,7 @@ function build({ dynamicPage = true } = {}) {
     }
     if (raw.componentPropertyDefinitions) state.definitions = copy(raw.componentPropertyDefinitions);
     if (raw.css) state.css = copy(raw.css);
-    if (raw.type === 'INSTANCE') state.main = mains.get(raw.id);
+    if (raw.type === 'INSTANCE') state.main = mains.has(raw.id) ? mains.get(raw.id) : raw.mainComponent && raw.mainComponent.id;
     if (RANGE.some(key => state.props[key] === mixed) && raw.textSegments) state.segments = raw.textSegments.map(({ start, end, ...values }) => ({ ...rangeOnly(copy(state.props)), ...rangeOnly(copy(values)), start, end }));
     for (const warning of raw.warnings || []) {
       const [, key, message] = warning.match(/^(\w+): ([\s\S]*)$/);
@@ -717,7 +717,10 @@ function build({ dynamicPage = true } = {}) {
     // Captured boxes win until something moves; set last because placing a node clears them.
     const keep = node => { if (node.absoluteBoundingBox !== undefined && items.has(node.id)) live(node.id).box = copy(node.absoluteBoundingBox); (node.children || []).forEach(keep); };
     boxes.forEach(keep);
-    for (const instance of byKind('INSTANCE')) if (!items.has(instance.main)) instance.main = undefined;
+    // A raw snapshot names the main component; one that was not captured has no page, like a component from a library.
+    const name = node => { if (node.mainComponent && !items.has(node.mainComponent.id)) add('COMPONENT', { name: node.mainComponent.name }, node.mainComponent.id); (node.children || []).forEach(name); };
+    name(raw);
+    for (const instance of byKind('INSTANCE')) if (instance.main !== null && !items.has(instance.main)) instance.main = undefined;
     committed = copyItems(items);
   }
 
@@ -734,7 +737,7 @@ export function createFake(options) { return build(options).fake; }
 /**
  * Rebuilds a raw `get` answer as a document whose current page holds that node, with the captured ids.
  * options.handoff: the `handoff` answer for the same node ({ root, components, styles, variables, document }).
- * It supplies what a raw snapshot lacks: main components, styles and variables. Other options go to createFake.
+ * It supplies what a raw snapshot lacks: main components with their content, styles and variables. Other options go to createFake.
  */
 export function fromRaw(rawSnapshot, { handoff, ...options } = {}) {
   const { fake, restore } = build(options);

@@ -6,6 +6,7 @@
 - The plugin connects by itself. The key is persistent, is no longer printed, and `design-bridge rotate` replaces it. Run `rotate` once after upgrading, because 0.2.0 printed the key.
 - Every command except `status` and `document` needs `--target <code>` from `design-bridge status`.
 - `design-bridge start` and `status --wait`.
+- `get` and `selection` leave out defaults and shorten paints, padding and bindings; `get` takes `fields` and `raw: true`. Operations that change the document answer with `{ id }`, or with the node when the command says `"return": "node"`.
 - The agent skill lives in `skill/`.
 - A privacy scan runs with `npm test`.
 

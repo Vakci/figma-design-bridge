@@ -12,6 +12,27 @@ const FACTORIES = { FRAME: 'createFrame', RECTANGLE: 'createRectangle', ELLIPSE:
 const READ_OPS = new Set(['context', 'document', 'selection', 'get', 'styles', 'variables', 'fonts', 'export', 'handoff']);
 NODE_PROPS.add('componentPropertyReferences');
 NODE_PROPS.add('isExposedInstance');
+// A compact read leaves out a property that equals its entry here. '*' covers the types without their own entry.
+// `undefined` means always shown: Figma gives a new node of that type another value than the usual one.
+// A property without an entry is always shown too. skill/SKILL.md publishes this table; keep both the same.
+const DEFAULTS = {
+  visible: true, locked: false, opacity: 1, rotation: 0, blendMode: 'PASS_THROUGH', isMask: false, maskType: 'ALPHA', constrainProportions: false, effects: [],
+  strokes: { '*': [], LINE: undefined, VECTOR: undefined }, strokeWeight: 1, strokeAlign: { '*': 'INSIDE', TEXT: 'OUTSIDE' }, strokeCap: 'NONE', strokeJoin: 'MITER',
+  dashPattern: { '*': [], COMPONENT_SET: undefined }, cornerRadius: { '*': 0, COMPONENT_SET: undefined }, clipsContent: { '*': true, COMPONENT: false, INSTANCE: false },
+  fillStyleId: '', strokeStyleId: '', effectStyleId: '', gridStyleId: '', textStyleId: '', layoutGrids: [],
+  constraints: { horizontal: 'MIN', vertical: 'MIN' }, minWidth: null, maxWidth: null, minHeight: null, maxHeight: null,
+  layoutMode: 'NONE', primaryAxisSizingMode: 'AUTO', counterAxisSizingMode: 'FIXED', primaryAxisAlignItems: 'MIN', counterAxisAlignItems: 'MIN',
+  paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0, itemSpacing: 0, counterAxisSpacing: 0, layoutWrap: 'NO_WRAP', strokesIncludedInLayout: true, itemReverseZIndex: false,
+  layoutAlign: 'INHERIT', layoutGrow: 0, layoutPositioning: 'AUTO', layoutSizingHorizontal: { '*': 'FIXED', TEXT: 'HUG' }, layoutSizingVertical: { '*': 'FIXED', TEXT: 'HUG' },
+  textAlignHorizontal: 'LEFT', textAlignVertical: 'TOP', textAutoResize: 'WIDTH_AND_HEIGHT', textTruncation: 'DISABLED', maxLines: null, hyperlink: null,
+  lineHeight: { unit: 'AUTO' }, letterSpacing: { unit: 'PERCENT', value: 0 }, paragraphSpacing: 0, paragraphIndent: 0, textCase: 'ORIGINAL', textDecoration: 'NONE',
+  componentPropertyReferences: { '*': null, COMPONENT: {} }, isExposedInstance: false
+};
+const PAINT_DEFAULTS = { visible: true, opacity: 1, blendMode: 'NORMAL' };
+// A part is left out when it equals its whole, whatever the whole is.
+const WHOLE = { strokeTopWeight: 'strokeWeight', strokeRightWeight: 'strokeWeight', strokeBottomWeight: 'strokeWeight', strokeLeftWeight: 'strokeWeight', topLeftRadius: 'cornerRadius', topRightRadius: 'cornerRadius', bottomLeftRadius: 'cornerRadius', bottomRightRadius: 'cornerRadius' };
+const PADDINGS = ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft'];
+const FIELDS = new Set([...NODE_PROPS, 'padding', 'parentId', 'component', 'componentProperties', 'componentPropertyDefinitions', 'variantProperties', 'boundVariables', 'absoluteBoundingBox', 'textSegments', 'childCount']);
 function assert(condition, message) { if (!condition) throw new Error(message); }
 function object(value, label) { assert(value && typeof value === 'object' && !Array.isArray(value), label + ' must be an object'); }
 function required(value, label, maxLength) { assert(typeof value === 'string' && value.length > 0 && value.length <= (maxLength || 1000), label + ' must be a nonempty string'); return value; }
@@ -34,6 +55,21 @@ async function node(value, context) {
   assert(result && !result.removed, 'Node not found: ' + value);
   return result;
 }
+/** For reads: loads the page of the node, which Figma does only for the pages that were opened. */
+async function loadedNode(value, context) {
+  const result = await node(value, context);
+  let page = result;
+  while (page && page.type !== 'PAGE') page = page.parent;
+  if (page) await page.loadAsync();
+  return result;
+}
+/** What a mutating operation returns: the id, or the compact node when the command says "return": "node". */
+async function answer(value, command) { return command.return === 'node' ? compact(await snapshot(value, 0, { remaining: 0 })) : { id: value.id }; }
+async function answers(values, command) {
+  const results = [];
+  for (const value of values) results.push(await answer(value, command));
+  return results;
+}
 function color(value) {
   if (typeof value !== 'string') return value;
   assert(/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(value), 'Use #RRGGBB or #RRGGBBAA');
@@ -47,7 +83,7 @@ function paints(values) {
     return Object.assign({}, paint, { color: { r: c.r, g: c.g, b: c.b }, opacity: (paint.opacity === undefined ? 1 : paint.opacity) * c.a });
   });
 }
-function snapshot(value, depth, budget) {
+async function snapshot(value, depth, budget) {
   const result = { id: value.id, type: value.type, name: value.name };
   if (value.parent) result.parentId = value.parent.id;
   for (const key of NODE_PROPS) {
@@ -60,20 +96,110 @@ function snapshot(value, depth, budget) {
       catch (error) { (result.warnings || (result.warnings = [])).push(key + ': ' + error.message); }
     }
   }
-  if (value.type === 'TEXT' && ['fontName', 'fontSize', 'fills', 'textStyleId'].some(k => k in value && value[k] === figma.mixed)) {
-    result.textSegments = value.getStyledTextSegments(['fontName', 'fontSize', 'fills', 'textStyleId', 'fillStyleId', 'lineHeight', 'letterSpacing', 'textCase', 'textDecoration', 'hyperlink']);
+  if (value.type === 'INSTANCE') {
+    try {
+      const main = await value.getMainComponentAsync();
+      result.mainComponent = main && { id: main.id, name: main.name };
+    } catch (error) { (result.warnings || (result.warnings = [])).push('mainComponent: ' + error.message); }
   }
+  if (value.type === 'TEXT' && [...RANGE_PROPS].some(k => k in value && value[k] === figma.mixed)) result.textSegments = value.getStyledTextSegments([...RANGE_PROPS]);
+  if (value.type === 'PAGE') await value.loadAsync(); // Its children do not exist before that.
   if ('children' in value) {
     result.childCount = value.children.length;
     result.children = [];
     for (const child of value.children) {
       if (depth <= 0 || budget.remaining <= 0) break;
       budget.remaining--;
-      result.children.push(snapshot(child, depth - 1, budget));
+      result.children.push(await snapshot(child, depth - 1, budget));
     }
     result.truncated = result.children.length < result.childCount;
   }
   return JSON.parse(JSON.stringify(result, (_key, v) => typeof v === 'symbol' ? 'MIXED' : v));
+}
+const round = (value, scale) => Math.round(value * scale) / scale || 0; // never -0
+function rounded(value, scale) {
+  if (typeof value === 'number') return round(value, scale);
+  if (!value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(item => rounded(item, scale));
+  const result = {};
+  for (const key of Object.keys(value)) result[key] = rounded(value[key], scale);
+  return result;
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function hex(c, opacity) {
+  const alpha = c.a === undefined ? opacity : c.a;
+  return '#' + [c.r, c.g, c.b].concat(alpha === undefined || alpha === 1 ? [] : alpha).map(v => Math.round(v * 255).toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+function compactPaint(paint) {
+  const solid = paint.type === 'SOLID', bound = Object.assign({}, paint.boundVariables);
+  const result = solid ? { color: hex(paint.color, paint.opacity) } : { type: paint.type };
+  if (bound.color) { result.var = bound.color.id; delete bound.color; }
+  for (const key of Object.keys(paint)) {
+    if (['type', 'color', 'boundVariables'].includes(key) || solid && key === 'opacity' || paint[key] === PAINT_DEFAULTS[key]) continue;
+    if (key === 'gradientStops') result[key] = paint[key].map(stop => Object.assign({ position: round(stop.position, 1e6), color: hex(stop.color) }, stop.boundVariables && stop.boundVariables.color && { var: stop.boundVariables.color.id }));
+    else result[key] = rounded(paint[key], key === 'opacity' ? 100 : 1e6);
+  }
+  if (Object.keys(bound).length) result.boundVariables = bound;
+  return solid && Object.keys(result).length === 1 ? result.color : result;
+}
+function compactValue(key, value) {
+  if ((key === 'fills' || key === 'strokes') && Array.isArray(value)) return value.map(compactPaint);
+  // Measures get two decimals. Everything nested deeper (matrices, effects, grids) keeps six and its native, writable form.
+  return rounded(value, typeof value === 'number' || key === 'lineHeight' || key === 'letterSpacing' ? 100 : 1e6);
+}
+function variableIds(value) {
+  if (Array.isArray(value)) return value.length === 1 ? variableIds(value[0]) : value.map(variableIds);
+  if (value.type === 'VARIABLE_ALIAS') return value.id;
+  const result = {};
+  for (const key of Object.keys(value)) result[key] = variableIds(value[key]);
+  return result;
+}
+function defaultOf(key, type) {
+  const entry = DEFAULTS[key];
+  return entry && typeof entry === 'object' && '*' in entry ? entry[type in entry ? type : '*'] : entry;
+}
+/** The short form of a raw snapshot. `fields` picks properties by name and then shows them even at their default. */
+function compact(raw, fields) {
+  const result = { id: raw.id, type: raw.type, name: raw.name };
+  const put = (key, value, informative) => { if (value !== undefined && (fields ? fields.includes(key) : informative)) result[key] = value; };
+  const filled = value => !!value && Object.keys(value).length > 0;
+  put('parentId', raw.parentId, true);
+  put('component', raw.mainComponent, true);
+  for (const key of NODE_PROPS) {
+    if (!(key in raw) || key === 'name') continue;
+    if (key === 'paddingTop') {
+      const [top, right, bottom, left] = PADDINGS.map(side => compactValue(side, raw[side]));
+      put('padding', top !== bottom || right !== left ? [top, right, bottom, left] : top !== right ? [top, right] : top, PADDINGS.some(side => raw[side] !== DEFAULTS[side]));
+    }
+    put(key, compactValue(key, raw[key]), !PADDINGS.includes(key) && !same(raw[key], key in WHOLE ? raw[WHOLE[key]] : defaultOf(key, raw.type)));
+  }
+  const bound = raw.boundVariables || {}, values = raw.componentProperties && {}, variables = {};
+  for (const key of Object.keys(raw.componentProperties || {})) values[key] = raw.componentProperties[key].value;
+  for (const key of Object.keys(bound)) {
+    // Paints, effects and grids name their own variables.
+    const shown = !fields && ['fills', 'strokes', 'effects', 'layoutGrids'].includes(key) && bound[key].every(alias => JSON.stringify(raw[key] || '').includes(JSON.stringify(alias.id)));
+    if (!shown) variables[key] = variableIds(bound[key]);
+  }
+  put('componentProperties', values, filled(values));
+  put('variantProperties', raw.variantProperties, filled(raw.variantProperties) && Object.keys(raw.variantProperties).some(key => !values || values[key] !== raw.variantProperties[key]));
+  put('componentPropertyDefinitions', raw.componentPropertyDefinitions, filled(raw.componentPropertyDefinitions));
+  put('boundVariables', variables, filled(variables));
+  put('absoluteBoundingBox', rounded(raw.absoluteBoundingBox, 100), false);
+  put('textSegments', raw.textSegments && raw.textSegments.map(segment => {
+    const part = {};
+    for (const key of Object.keys(segment)) if (fields || !same(segment[key], raw[key])) part[key] = compactValue(key, segment[key]);
+    return part;
+  }), true);
+  // Structure stays whatever `fields` says: a node whose children were cut must not look like a leaf.
+  put('childCount', raw.childCount, false);
+  if (raw.truncated) { result.childCount = raw.childCount; result.truncated = true; }
+  if (raw.warnings) result.warnings = raw.warnings;
+  if (filled(raw.children)) result.children = raw.children.map(child => {
+    const part = compact(child, fields);
+    if (!fields) delete part.parentId;
+    return part;
+  });
+  return result;
 }
 async function loadFonts(target, fontName) {
   if (fontName) { await figma.loadFontAsync(fontName); return; }
@@ -140,7 +266,8 @@ async function handoff(root, context, maxNodes) {
   async function capture(value, depth) {
     assert(depth <= 64 && ++count <= maxNodes, 'Handoff exceeds node/depth limit; export a smaller frame');
     visited.add(value.id);
-    const data = snapshot(value, 0, { remaining: 0 });
+    const data = await snapshot(value, 0, { remaining: 0 });
+    delete data.mainComponent; // The handoff package names it below.
     if (typeof value.getCSSAsync === 'function') {
       try { data.css = await value.getCSSAsync(); }
       catch (error) { warnings.push(value.id + ' CSS: ' + error.message); }
@@ -196,26 +323,35 @@ async function combine(command, context, [factory, minimum]) {
   // Figma has already moved the sources; a later failure is covered by the command's Undo boundary.
   const result = figma[factory](nodes, parent, command.index);
   await properties(result, command.props, context, NODE_PROPS);
-  return snapshot(remember(command.ref, result, context), 0, { remaining: 0 });
+  return answer(remember(command.ref, result, context), command);
 }
 async function operation(command, context) {
   object(command, 'command');
-  const brief = value => snapshot(value, 0, { remaining: 0 });
+  const brief = value => answer(value, command);
   switch (command.op) {
     case 'handoff': {
       const maxNodes = command.maxNodes === undefined ? 500 : command.maxNodes;
       assert(Number.isInteger(maxNodes) && maxNodes >= 1 && maxNodes <= 2000, 'maxNodes must be 1–2000');
-      const root = await node(command.nodeId, context);
+      const root = await loadedNode(command.nodeId, context);
       assert(!['DOCUMENT', 'PAGE'].includes(root.type), 'Choose a frame or component for handoff');
       return handoff(root, context, maxNodes);
     }
     case 'context': return { document: figma.root.name, page: { id: figma.currentPage.id, name: figma.currentPage.name }, selection: figma.currentPage.selection.map(n => ({ id: n.id, type: n.type, name: n.name })) };
-    case 'document': return { name: figma.root.name, page: brief(figma.currentPage), pages: figma.root.children.map(p => ({ id: p.id, name: p.name })), selection: figma.currentPage.selection.map(brief), nodes: figma.currentPage.children.slice(0, 200).map(brief), truncated: figma.currentPage.children.length > 200 };
-    case 'selection': return figma.currentPage.selection.map(n => snapshot(n, 2, { remaining: 200 }));
+    case 'document': {
+      const page = figma.currentPage, full = nodes => Promise.all(nodes.map(n => snapshot(n, 0, { remaining: 0 })));
+      return { name: figma.root.name, page: (await full([page]))[0], pages: figma.root.children.map(p => ({ id: p.id, name: p.name })), selection: await full(page.selection), nodes: await full(page.children.slice(0, 200)), truncated: page.children.length > 200 };
+    }
+    case 'selection': return (await Promise.all(figma.currentPage.selection.map(n => snapshot(n, 2, { remaining: 200 })))).map(raw => compact(raw));
     case 'get': {
       const depth = command.depth === undefined ? 2 : command.depth;
       assert(Number.isInteger(depth) && depth >= 0 && depth <= 5, 'depth must be 0–5');
-      return snapshot(await node(command.nodeId, context), depth, { remaining: 500 });
+      const { fields } = command;
+      if (fields !== undefined) {
+        assert(Array.isArray(fields) && fields.length > 0, 'fields must be a nonempty array of property names');
+        for (const field of fields) assert(FIELDS.has(field), 'Unknown field: ' + field);
+      }
+      const raw = await snapshot(await loadedNode(command.nodeId, context), depth, { remaining: 500 });
+      return command.raw === true ? raw : compact(raw, fields);
     }
     case 'fonts': return figma.listAvailableFontsAsync();
     case 'styles': {
@@ -262,7 +398,7 @@ async function operation(command, context) {
       assert(command.confirm === true, 'node.delete requires confirm: true');
       const target = await node(command.nodeId, context);
       assert(!['DOCUMENT', 'PAGE'].includes(target.type), 'Cannot delete a document or page');
-      const result = brief(target); target.remove(); return result;
+      const result = await brief(target); target.remove(); return result;
     }
     case 'node.clone': {
       const original = await node(command.nodeId, context);
@@ -271,7 +407,7 @@ async function operation(command, context) {
       try {
         if (command.parentId) (await node(command.parentId, context)).appendChild(clone);
         await properties(clone, command.props, context, NODE_PROPS);
-        return brief(remember(command.ref, clone, context));
+        return await brief(remember(command.ref, clone, context));
       } catch (error) { clone.remove(); throw error; }
     }
     case 'component.instance': {
@@ -282,7 +418,7 @@ async function operation(command, context) {
         (command.parentId ? await node(command.parentId, context) : figma.currentPage).appendChild(instance);
         await properties(instance, command.props, context, NODE_PROPS);
         if (command.componentProperties) instance.setProperties(command.componentProperties);
-        return brief(remember(command.ref, instance, context));
+        return await brief(remember(command.ref, instance, context));
       } catch (error) { instance.remove(); throw error; }
     }
     case 'component.variants': {
@@ -301,7 +437,8 @@ async function operation(command, context) {
     case 'component.property': {
       const component = await node(command.nodeId, context);
       assert(['COMPONENT', 'COMPONENT_SET'].includes(component.type), 'Expected component or component set');
-      return { propertyName: component.addComponentProperty(required(command.name, 'name'), command.type, command.defaultValue) };
+      const propertyName = component.addComponentProperty(required(command.name, 'name'), command.type, command.defaultValue);
+      return Object.assign(await brief(component), { propertyName });
     }
     case 'instance.properties': {
       const instance = await node(command.nodeId, context);
@@ -317,7 +454,7 @@ async function operation(command, context) {
       const style = matches[0] || figma['create' + label + 'Style']();
       try {
         await properties(style, Object.assign({}, command.props || {}, { name: command.name }), context, new Set(STYLE_PROPS[command.kind]));
-        remember(command.ref, style, context); return { id: style.id, name: style.name, type: style.type };
+        remember(command.ref, style, context); return { id: style.id };
       } catch (error) { if (!matches.length) style.remove(); throw error; }
     }
     case 'collection.upsert': {
@@ -328,7 +465,7 @@ async function operation(command, context) {
       const collection = matches[0] || figma.variables.createVariableCollection(command.name);
       try {
         if (command.modeName) collection.renameMode(collection.defaultModeId, required(command.modeName, 'modeName'));
-        remember(command.ref, collection, context); return collectionInfo(collection);
+        remember(command.ref, collection, context); return { id: collection.id };
       } catch (error) { if (!matches.length) collection.remove(); throw error; }
     }
     case 'variable.upsert': {
@@ -351,7 +488,7 @@ async function operation(command, context) {
         assert(collection.modes.some(m => m.modeId === modeId), 'Mode not found');
         variable.setValueForMode(modeId, value);
         if (command.scopes) variable.scopes = command.scopes;
-        remember(command.ref, variable, context); return variableInfo(variable);
+        remember(command.ref, variable, context); return { id: variable.id };
       } catch (error) { if (!matches.length) variable.remove(); throw error; }
     }
     case 'variable.bind': {
@@ -371,7 +508,7 @@ async function operation(command, context) {
     }
     case 'page.create': {
       const page = figma.createPage();
-      try { page.name = required(command.name, 'name'); await figma.setCurrentPageAsync(page); return brief(remember(command.ref, page, context)); }
+      try { page.name = required(command.name, 'name'); await figma.setCurrentPageAsync(page); return await brief(remember(command.ref, page, context)); }
       catch (error) { page.remove(); throw error; }
     }
     case 'page.set': {
@@ -384,7 +521,7 @@ async function operation(command, context) {
       for (const nodeId of command.nodeIds) nodes.push(await node(nodeId, context));
       figma.currentPage.selection = nodes;
       if (nodes.length && command.zoom !== false) figma.viewport.scrollAndZoomIntoView(nodes);
-      return nodes.map(brief);
+      return command.return === 'node' ? answers(nodes, command) : { ids: nodes.map(n => n.id) };
     }
     case 'node.group': case 'node.flatten': return combine(command, context, COMBINE[command.op]);
     case 'node.boolean': {
@@ -394,7 +531,8 @@ async function operation(command, context) {
     case 'node.ungroup': {
       const target = await node(command.nodeId, context);
       assert('children' in target && !['DOCUMENT', 'PAGE', 'COMPONENT', 'COMPONENT_SET', 'INSTANCE'].includes(target.type), 'Ungroup a GROUP, FRAME or BOOLEAN_OPERATION');
-      return figma.ungroup(target).map(brief);
+      const { id: groupId } = target, children = figma.ungroup(target);
+      return command.return === 'node' ? answers(children, command) : { id: groupId, childIds: children.map(n => n.id) };
     }
     case 'text.range': {
       const target = await node(command.nodeId, context);
@@ -424,11 +562,11 @@ async function operation(command, context) {
       try {
         if (command.parentId) (await node(command.parentId, context)).appendChild(svg);
         await properties(svg, command.props, context, NODE_PROPS);
-        return brief(remember(command.ref, svg, context));
+        return await brief(remember(command.ref, svg, context));
       } catch (error) { svg.remove(); throw error; }
     }
     case 'export': {
-      const target = await node(command.nodeId, context);
+      const target = await loadedNode(command.nodeId, context);
       assert(['PNG', 'SVG'].includes(command.format || 'PNG'), 'Only PNG and SVG supported');
       const scale = command.scale === undefined ? 1 : command.scale;
       assert(Number.isFinite(scale) && scale >= 0.1 && scale <= 4, 'scale must be 0.1–4');
@@ -448,7 +586,7 @@ async function execute(command) {
     object(command, 'command');
     const commands = command.op === 'batch' ? command.commands : [command];
     assert(Array.isArray(commands) && commands.length > 0 && commands.length <= 200, 'Supply 1–200 commands');
-    for (const item of commands) { object(item, 'command'); required(item.op, 'op'); assert(item.op !== 'batch', 'Nested batches are unsupported'); }
+    for (const item of commands) { object(item, 'command'); required(item.op, 'op'); assert(item.op !== 'batch', 'Nested batches are unsupported'); assert(item.return === undefined || item.return === 'node', 'return can only be "node"'); }
     mutating = commands.some(c => !READ_OPS.has(c.op));
     if (mutating) figma.commitUndo();
     for (; index < commands.length; index++) results.push(await operation(commands[index], context));

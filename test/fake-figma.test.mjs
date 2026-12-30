@@ -12,7 +12,7 @@ async function runStarter() {
   return { plugin, screen: result.refs.screen };
 }
 const rawGet = async (plugin, nodeId) => {
-  const result = await plugin.run({ op: 'get', nodeId, depth: 5 });
+  const result = await plugin.run({ op: 'get', nodeId, depth: 5, raw: true });
   assert.equal(result.ok, true, result.error);
   return result.data;
 };
@@ -69,8 +69,8 @@ test('fromRaw rebuilds the starter screen from its raw snapshot', async () => {
   const raw = await rawGet(plugin, screen);
   assert.ok(JSON.stringify(raw).includes('"INSTANCE"'));
   assert.deepEqual(await rawGet(loadPlugin(fromRaw(raw)), screen), raw);
-  const cut = (await plugin.run({ op: 'get', nodeId: screen, depth: 1 })).data;
-  assert.deepEqual((await loadPlugin(fromRaw(cut)).run({ op: 'get', nodeId: screen, depth: 1 })).data, cut, 'children cut by depth still count');
+  const cut = (await plugin.run({ op: 'get', nodeId: screen, depth: 1, raw: true })).data;
+  assert.deepEqual((await loadPlugin(fromRaw(cut)).run({ op: 'get', nodeId: screen, depth: 1, raw: true })).data, cut, 'children cut by depth still count');
 });
 
 test('fromRaw takes main components, styles and variables from a handoff', async () => {
@@ -79,8 +79,10 @@ test('fromRaw takes main components, styles and variables from a handoff', async
   const again = await loadPlugin(fromRaw(raw, { handoff })).run({ op: 'handoff', nodeId: screen });
   assert.equal(again.ok, true, again.error);
   assert.deepEqual({ ...again.data, capturedAt: null }, { ...handoff, capturedAt: null });
-  const bare = fromRaw(raw), [instance] = bare.figma.currentPage.findAll(n => n.type === 'INSTANCE');
-  await assert.rejects(instance.getMainComponentAsync(), /pass \{ handoff \}/);
+  const named = fromRaw(raw), main = async fake => fake.figma.currentPage.findAll(n => n.type === 'INSTANCE')[0].getMainComponentAsync();
+  assert.equal((await main(named)).id, handoff.root.children.flatMap(n => n.children || []).find(n => n.type === 'INSTANCE').mainComponentId, 'the raw snapshot names it');
+  const old = JSON.parse(JSON.stringify(raw, (key, value) => key === 'mainComponent' ? undefined : value)), bare = fromRaw(old);
+  await assert.rejects(main(bare), /pass \{ handoff \}/);
 });
 
 test('fromRaw keeps mixed text and getter warnings', async () => {
@@ -95,8 +97,11 @@ test('fromRaw keeps mixed text and getter warnings', async () => {
 
 const live = new URL('fixtures/starter-screen-raw.json', import.meta.url);
 test('fromRaw rebuilds the live-captured starter screen', { skip: existsSync(live) ? false : 'test/fixtures/starter-screen-raw.json is not captured yet (owner session L0)' }, async () => {
-  const raw = json('fixtures/starter-screen-raw.json');
-  assert.deepEqual(await rawGet(loadPlugin(fromRaw(raw)), raw.id), raw);
+  const raw = json('fixtures/starter-screen-raw.json'), handoff = json('fixtures/starter-handoff-0.2.0.json');
+  const again = await rawGet(loadPlugin(fromRaw(raw, { handoff })), raw.id), names = [];
+  // 0.2.0 did not name the main components.
+  assert.deepEqual(JSON.parse(JSON.stringify(again, (key, value) => { if (key !== 'mainComponent') return value; names.push(value.name); })), raw);
+  assert.deepEqual(names, ['Style=Primary', 'Style=Secondary']);
 });
 
 test('an instance refuses a synchronous mainComponent read', async () => {
