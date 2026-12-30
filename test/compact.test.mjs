@@ -87,7 +87,7 @@ test('the skill publishes exactly the defaults the plugin leaves out', () => {
 });
 
 test('defaults are what Figma gives: live nodes hold them wherever the starter sets nothing', () => {
-  const starter = JSON.stringify(json('../examples/starter.json'));
+  const starter = JSON.stringify(json('fixtures/starter-batch-0.2.0.json')); // what built the live nodes
   // These follow from what the starter does set.
   const derived = ['layoutSizingHorizontal', 'layoutSizingVertical', ...PARTS.cornerRadius];
   for (const node of [live, ...handoff.components].flatMap(all)) for (const key of NODE_PROPS) {

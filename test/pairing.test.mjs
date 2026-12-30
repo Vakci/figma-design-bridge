@@ -281,8 +281,8 @@ test('two callers: an old target gets 409 TARGET_CHANGED naming the new document
   const file = join(bridge.dir, 'command.json');
   writeFileSync(file, JSON.stringify({ op: 'node.create', kind: 'FRAME' }));
   const stale = await bridge.cli('run', file, '--target', a.target);
-  assert.equal(stale.code, 1); assert.equal(stale.json.code, 'TARGET_CHANGED'); assert.equal(stale.json.document, 'Two');
-  assert.ok(!stale.out.includes(b.target), 'the refusal does not hand out the new target');
+  assert.equal(stale.code, 1); assert.match(stale.err, /^TARGET_CHANGED: .*"Two"/);
+  assert.ok(!(stale.out + stale.err).includes(b.target), 'the refusal does not hand out the new target');
   assert.equal(two.fake.figma.currentPage.children.length, 0);
   const fresh = await bridge.cli('run', '--target', b.target, file);
   assert.equal(fresh.code, 0, fresh.out + fresh.err);
@@ -345,7 +345,7 @@ test('a delivered command whose plugin vanished: only a takeover after commandTi
   const refusal = await bridge.connect(B, 'Two');
   assert.equal(refusal.code, 409); assert.equal(refusal.document, 'One');
   assert.equal((await bridge.connect(B, 'Two', { takeover: true })).code, 200);
-  assert.deepEqual((await bridge.cli('result', id)).json, { id, result: { ok: false, outcome: 'unknown' } });
+  assert.deepEqual((await bridge.cli('result', id)).json, { ok: false, outcome: 'unknown' });
   assert.equal((await bridge.call('/result', { clientId: A, id, result: { ok: true } })).code, 409);
   assert.equal((await bridge.status()).pending, null);
 });

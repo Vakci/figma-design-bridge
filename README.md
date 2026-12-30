@@ -45,7 +45,7 @@ Primer poruke za novi razgovor:
 
 ### Skill za bržu pripremu komandi
 
-Skill [design-bridge](skill/SKILL.md) nalazi se u folderu `skill/` i namenjen je radu iz bilo kog projekta. Sadrži postupak ciljanog čitanja i ponovne upotrebe komponenti, kratke recepte i Node pomoćne funkcije za pripremu JSON komandi. Pomoćne funkcije samo pišu nove lokalne fajlove; slanje i dalje ide kroz ovaj CLI. Nema dodatnih zavisnosti ni MCP servera. Provera: `node skill/scripts/commands.test.mjs`.
+Skill [design-bridge](skill/SKILL.md) nalazi se u folderu `skill/` i namenjen je radu iz bilo kog projekta. Sadrži postupak ciljanog čitanja i ponovne upotrebe komponenti, kratke recepte i dve Node pomoćne funkcije za nove frame-ove i tekst. Slanje i dalje ide kroz ovaj CLI. Nema dodatnih zavisnosti ni MCP servera.
 
 ## Besplatni Figma nalog
 

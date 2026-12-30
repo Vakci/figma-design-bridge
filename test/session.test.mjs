@@ -298,6 +298,6 @@ test('start continues on 127.0.0.1 when the machine has no IPv6 loopback', async
 test('the CLI runs when it is started through a link, as npm link does', t => {
   const link = join(folder(t), 'linked');
   symlinkSync(fileURLToPath(new URL('../', import.meta.url)), link, 'junction');
-  try { assert.match(execFileSync(process.execPath, [join(link, 'cli.mjs'), 'help'], { encoding: 'utf8' }), /design-bridge status/); }
+  try { assert.match(execFileSync(process.execPath, [join(link, 'cli.mjs'), 'help'], { encoding: 'utf8' }), /^status /m); }
   finally { unlinkSync(link); } // never leave a link to this repo inside a folder that is removed recursively
 });

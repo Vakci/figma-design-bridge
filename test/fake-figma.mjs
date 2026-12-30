@@ -665,7 +665,7 @@ function build({ dynamicPage = true } = {}) {
   };
   for (const [name, factory] of Object.entries({ Union: 'union', Subtract: 'subtract', Intersect: 'intersect', Exclude: 'exclude' })) members[factory] = (nodes, parent, index) => wrap(nodes, parent, index, 'BOOLEAN_OPERATION', { name });
   for (const name of ['Paint', 'Text', 'Effect', 'Grid']) {
-    members[`create${name}Style`] = () => handle(add(name.toUpperCase() + '_STYLE', {}, nextId('S:', ',')).id);
+    members[`create${name}Style`] = () => handle(add(name.toUpperCase() + '_STYLE', {}, `S:${createHash('sha1').update(nextId('S:')).digest('hex')},`).id); // As long as Figma's
     members[`getLocal${name}StylesAsync`] = async () => byKind(name.toUpperCase() + '_STYLE').map(item => handle(item.id));
   }
   Object.defineProperty(members, 'root', { get: () => handle('0:0') });

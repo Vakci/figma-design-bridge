@@ -6,6 +6,10 @@
 - The plugin connects by itself. The key is persistent, is no longer printed, and `design-bridge rotate` replaces it. Run `rotate` once after upgrading, because 0.2.0 printed the key.
 - Every command except `status` and `document` needs `--target <code>` from `design-bridge status`.
 - `design-bridge start` and `status --wait`.
+- `tree`, `get`, `find`, `styles`, `variables` and `fonts` take their arguments on the command line. `run -` reads stdin, and `run --out <file>` saves the answer and prints a summary.
+- The CLI prints compact JSON, or text for `tree`; `--pretty` indents. Reads print only their data and `run` leaves out the request ID. A refused command or failed read is one line on stderr. Unknown options and extra arguments are errors.
+- `result` prints the answer as `run` would have, and exits 1 when the command failed. `status` says what to ask the person at the computer when Figma no longer answers a pending command.
+- Skill helpers: `frame` and `text` stay. `paint`, `node`, `create`, `update`, `instance` and `writeBatch` are gone; plain JSON is as short.
 - `get` and `selection` leave out defaults and shorten paints, padding and bindings; `get` takes `fields` and `raw: true`. Operations that change the document answer with `{ id }`, or with the node when the command says `"return": "node"`.
 - New reads: `tree` outlines a page or node with one line per node, `find` searches by name, type, text or component. Both say when they left something out.
 - `document`, `styles` and `variables` return short items with hex colours and `{ alias: id }`, which `style.upsert` and `variable.upsert` take back; `styles` and `variables` filter by `query`. `fonts` needs a `query` and returns at most 100 families.
@@ -15,6 +19,19 @@
 - A property that Figma fails to read is named in the node's `warnings`.
 - The agent skill lives in `skill/`.
 - A privacy scan runs with `npm test`.
+- A test holds the sizes below their limits.
+
+### 0.3 measured on the test fake
+
+What the CLI prints for the same document, line end included, on the fake that is rebuilt from the live captures. Live figures follow before the release. `test/budget.test.mjs` enforces the limits.
+
+| | 0.2.0 | Now | Limit |
+| --- | ---: | ---: | ---: |
+| Starter batch, request (24, now 20 operations) | 7,041 | 6,006 | 6,100 |
+| Starter batch, answer | 21,542 | 1,287 | 1,723 |
+| `get` of the screen, depth 2 (16 nodes) | 25,049 | 5,468 | 6,262 |
+| `get` of the screen, per node | 1,566 | 342 | 400 |
+| `tree` of the screen, per node (18 nodes, 1,138 bytes) | | 63 | 120 |
 
 ## 0.2.0
 
@@ -22,7 +39,7 @@ Local Figma plugin, loopback bridge and CLI. Starting point for the 0.3 work.
 
 ### Baseline 0.2.0
 
-Measured on 2026-12-30 in a live Figma document with the 0.2.0 plugin: `examples/starter.json` (24 operations) run in an empty file, then reads of the screen it creates. Sizes are bytes of unindented JSON, whole answer. `test/fixtures/` keeps the batch answer whole and the `data` of the depth-5 `get` and of the `handoff`; the token budget test compares against them.
+Measured on 2026-12-30 in a live Figma document with the 0.2.0 plugin: `examples/starter.json` as it was then (24 operations, now `test/fixtures/starter-batch-0.2.0.json`) run in an empty file, then reads of the screen it creates. Sizes are bytes of unindented JSON, whole answer. `test/fixtures/` keeps the batch answer whole and the `data` of the depth-5 `get` and of the `handoff`; the token budget test compares against them.
 
 | Answer | Bytes |
 | --- | ---: |

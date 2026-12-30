@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createFake, fromRaw, loadPlugin } from './fake-figma.mjs';
-import { create, frame, instance, node, paint, text, update } from '../skill/scripts/commands.mjs';
+import { frame, text } from '../skill/scripts/commands.mjs';
 
 const json = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
 const live = json('fixtures/starter-screen-raw.json'), handoff = json('fixtures/starter-handoff-0.2.0.json'), edge = json('fixtures/edge-nodes-raw.json'), starter = json('../examples/starter.json');
@@ -297,11 +297,11 @@ test('validation knows exactly the operations the plugin runs, and passes what w
   const { evaluate } = open(), source = readFileSync(new URL('../plugin/code.js', import.meta.url), 'utf8');
   const cases = [...source.slice(source.indexOf('async function operation(')).matchAll(/case '([a-z]+(?:\.[a-zA-Z]+)?)'/g)].map(match => match[1]);
   assert.deepEqual([...evaluate('Object.keys(OPERATIONS)')].sort(), cases.sort());
-  const ink = paint('#17211B', 'VariableID:1:2'), helpers = [
-    create(frame('card', { width: 320 }, [text('title', '$literal', { textStyleId: 'S:example,', fills: ink }), node('RECTANGLE', 'dot', { fills: paint('#FFFFFF80') })]), '1:2'),
-    instance('1:3', 'action', '$card', { 'Label#1:4': 'Go' }), instance('1:3', 'loose'), update('$card', { paddingTop: 24 })
+  const ink = [{ type: 'SOLID', color: '#17211B', boundVariables: { color: { type: 'VARIABLE_ALIAS', id: 'VariableID:1:2' } } }], helpers = [
+    { op: 'node.create', ...frame('card', { width: 320 }, [text('title', '$literal', { textStyleId: 'S:example,', fills: ink }), frame('empty')]), parentId: '1:2' },
+    { op: 'component.instance', componentId: '1:3', ref: 'action', parentId: '$card', componentProperties: { 'Label#1:4': 'Go' }, props: {} }, { op: 'node.update', nodeId: '$card', props: { paddingTop: 24 } }
   ];
-  for (const commands of [starter.commands, helpers]) evaluate('validate')(JSON.parse(JSON.stringify(commands)));
+  for (const commands of [starter.commands, json('fixtures/starter-batch-0.2.0.json').commands, helpers]) evaluate('validate')(JSON.parse(JSON.stringify(commands)));
   // Falsy optional fields and a field the operation ignores have always been accepted.
   evaluate('validate')([box('a', { parentId: null, props: null, children: [{ kind: 'FRAME', parentId: '$ignored' }] }), { op: 'image.create', bytes: [], props: { fills: 'ignored' } }, { op: 'node.update', nodeId: '$a', parentId: '', nodeid: 'x' }, { op: 'variable.bind', nodeId: '1:1', field: 'x', variableId: null }]);
 });

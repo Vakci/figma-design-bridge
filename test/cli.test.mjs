@@ -1,0 +1,166 @@
+// What an agent types and what it reads back: arguments to operations, output without waste, errors that say what to do.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createFake, loadPlugin } from './fake-figma.mjs';
+import { openCli, TARGET } from './open-cli.mjs';
+
+const target = ['--target', TARGET];
+/** Answers every command with `data`; the commands arrive in `commands`. */
+const echo = (t, data = {}) => openCli(t, () => ({ ok: true, data, refs: {} }));
+/** The real plugin on an empty document. */
+const live = t => openCli(t, loadPlugin(createFake()).run);
+/** Asks again until `check` is satisfied, for at most five seconds. */
+async function until(ask, check) {
+  for (const end = Date.now() + 5000; Date.now() < end; await new Promise(setImmediate)) { const value = await ask(); if (check(value)) return value; }
+  assert.fail('Never happened: ' + check);
+}
+const FRAME = { op: 'node.create', kind: 'FRAME', ref: 'card' };
+
+test('each command builds its operation from its arguments', async t => {
+  const { cli, commands } = await echo(t, { tree: '' });
+  for (const [args, command] of [
+    [['tree'], { op: 'tree' }],
+    [['tree', '5:20', '--depth', '1'], { op: 'tree', nodeId: '5:20', depth: 1 }],
+    [['get', '5:20'], { op: 'get', nodeId: '5:20' }],
+    [['get', '5:20', '--depth', '3', '--fields', 'name,width'], { op: 'get', nodeId: '5:20', depth: 3, fields: ['name', 'width'] }],
+    [['get', '5:20', '--fields', 'width'], { op: 'get', nodeId: '5:20', depth: 0, fields: ['width'] }],
+    [['get', '--fields', 'name width', '5:20'], { op: 'get', nodeId: '5:20', depth: 0, fields: ['name', 'width'] }], // How PowerShell passes name,width
+    [['get', '5:20', '--raw', '--depth=0'], { op: 'get', nodeId: '5:20', depth: 0, raw: true }],
+    [['find', '--name', 'btn', '--type', 'INSTANCE', '--in', '5:20'], { op: 'find', name: 'btn', type: 'INSTANCE', in: '5:20' }],
+    [['find', 'btn'], { op: 'find', name: 'btn' }],
+    [['find', '--text', 'Save', '--component', '1:2', '--limit', '5'], { op: 'find', text: 'Save', component: '1:2', limit: 5 }],
+    [['selection'], { op: 'selection' }],
+    [['styles'], { op: 'styles' }], [['styles', 'Body'], { op: 'styles', query: 'Body' }],
+    [['variables'], { op: 'variables' }], [['variables', 'Color/'], { op: 'variables', query: 'Color/' }],
+    [['fonts', 'Inter'], { op: 'fonts', query: 'Inter' }]
+  ]) {
+    const result = await cli([...args, ...target]);
+    assert.equal(result.code, 0, args.join(' ') + ': ' + result.err); assert.equal(result.err, '');
+    assert.deepEqual(commands.pop(), command, args.join(' '));
+  }
+  assert.equal((await cli(['document'])).code, 0); assert.deepEqual(commands.pop(), { op: 'document' });
+});
+
+test('unknown flags, extra and missing arguments are errors on one line with the usage, and nothing is sent', async t => {
+  const { cli, requests } = await echo(t);
+  requests.length = 0;
+  for (const [args, message] of [
+    [['get', '1:2', '--dept', '1'], /'--dept'.*Usage: design-bridge get <id>/],
+    [['tree', '--fields', 'name'], /'--fields'/], [['tree', '--pretty'], /'--pretty'/],
+    [['document', ...target], /'--target'.*Usage: design-bridge document\n/], [['result', 'x', ...target], /'--target'/],
+    [['tree', '1:2', '1:3'], /Usage: design-bridge tree \[id\]/], [['selection', '1:2'], /Usage/], [['status', 'now'], /Usage/], [['help', 'me'], /Usage/],
+    [['get'], /Usage: design-bridge get <id>/], [['fonts'], /Usage: design-bridge fonts <name>/], [['run'], /Usage/], [['result'], /Usage/],
+    [['export', '1:2'], /Usage/], [['handoff', '1:2'], /Usage/],
+    [['tree', '--depth', 'deep'], /--depth takes a number/], [['get', '1:2', '--depth'], /--depth.*Usage/], [['find', '--text', '-30%'], /--text=/],
+    [['find', 'a', '--name', 'b'], /one name/], [['constructor'], /design-bridge help/]
+  ]) {
+    const free = ['document', 'result', 'status', 'help', 'constructor'].includes(args[0]);
+    const { code, out, err } = await cli(free ? args : [...args.slice(0, 1), ...target, ...args.slice(1)]);
+    assert.equal(code, 1, args.join(' ')); assert.equal(out, ''); assert.match(err, message, args.join(' ')); assert.match(err, /^[^\n]+\n$/, args.join(' '));
+  }
+  assert.deepEqual(requests, []);
+});
+
+test('reads print only their data, on one line; --pretty indents it', async t => {
+  const { cli } = await live(t);
+  assert.equal((await cli(['selection', ...target])).out, '[]\n');
+  const read = await cli(['get', '0:1', '--fields', 'name', ...target]);
+  assert.equal(read.out, '{"id":"0:1","type":"PAGE","name":"Page 1"}\n');
+  assert.equal((await cli(['get', '0:1', '--fields', 'name', '--pretty', ...target])).out, JSON.stringify(read.json, null, 2) + '\n');
+  const { json } = await cli(['document']);
+  assert.equal(json.target, TARGET); assert.equal(json.page.name, 'Page 1');
+  assert.match((await cli(['status'])).out, /^\{"connected":true,"target":"ab12cd",.*\}\n$/);
+});
+
+test('tree prints plain text', async t => {
+  const { cli } = await live(t);
+  await cli(['run', '-', ...target], JSON.stringify({ ...FRAME, props: { name: 'Home' } }));
+  assert.match((await cli(['tree', ...target])).out, /^0:1 PAGE "Page 1"\n {2}\S+ FRAME "Home" 100×100\n$/);
+});
+
+test('a read that fails is one line on stderr', async t => {
+  const { cli } = await live(t);
+  const { code, out, err } = await cli(['get', '9:9', ...target]);
+  assert.deepEqual({ code, out, err }, { code: 1, out: '', err: 'Node not found: 9:9\n' });
+  const other = await cli(['tree', '--target', 'ffffff']);
+  assert.equal(other.code, 1); assert.equal(other.out, ''); assert.match(other.err, /^TARGET_CHANGED: .*"Doc".*design-bridge status[^\n]*\n$/); assert.ok(!other.err.includes(TARGET));
+});
+
+test('run takes a file or stdin and prints the answer without the request id', async t => {
+  const { cli, dir, commands } = await live(t), file = join(dir, 'card.json');
+  const batch = { op: 'batch', commands: [FRAME, { op: 'node.update', nodeId: '$card', props: { characters: 'x' } }] };
+  const { code, json, out } = await cli(['run', '-', ...target], JSON.stringify(FRAME));
+  assert.equal(code, 0); assert.equal(out, `{"ok":true,"data":{"id":"${json.refs.card}"},"refs":{"card":"${json.refs.card}"}}\n`);
+  writeFileSync(file, '\uFEFF' + JSON.stringify(batch));
+  const failed = await cli(['run', file, ...target]);
+  assert.equal(failed.code, 1); assert.equal(failed.err, '');
+  assert.equal(failed.json.ok, false); assert.equal(failed.json.failedIndex, 1); assert.deepEqual(failed.json.completed, [{ id: failed.json.refs.card }]); assert.ok(!('id' in failed.json));
+  assert.deepEqual(commands[1], batch);
+});
+
+test('run says which input is not JSON or not there, on one line, and sends nothing', async t => {
+  const { cli, dir, commands } = await live(t), file = join(dir, 'bad.json');
+  writeFileSync(file, '{\n"op": nope\n}');
+  for (const [args, input, message] of [[file, '', /bad\.json is not valid JSON; nothing was sent\./], ['-', '', /^stdin is not valid JSON/], [join(dir, 'none.json'), '', /^File not found: /]]) {
+    const { code, out, err } = await cli(['run', args, ...target], input);
+    assert.equal(code, 1); assert.equal(out, ''); assert.match(err, message); assert.match(err, /^[^\n]+\n$/);
+  }
+  assert.deepEqual(commands, []);
+});
+
+test('run --out writes the whole answer and prints ok, refs and out', async t => {
+  const { cli, dir } = await live(t), out = join(dir, 'answers', 'one.json');
+  const short = await cli(['run', '-', '--out', out, ...target], JSON.stringify({ op: 'batch', commands: [FRAME, { op: 'fonts', query: 'Inter' }] }));
+  const saved = JSON.parse(readFileSync(out, 'utf8'));
+  assert.equal(short.code, 0, short.err);
+  assert.deepEqual(short.json, { ok: true, refs: saved.refs, out }); assert.equal(saved.data[1].families[0].family, 'Inter');
+  // A failure keeps its reason in the summary: the agent should not have to open the file for it.
+  const failed = await cli(['run', '-', '--out', out, ...target], JSON.stringify({ op: 'batch', commands: [FRAME, { op: 'node.update', nodeId: '9:9' }] }));
+  assert.equal(failed.code, 1); assert.equal(failed.json.failedIndex, 1); assert.match(failed.json.error, /9:9/); assert.equal(failed.json.out, out); assert.ok(!('completed' in failed.json));
+  assert.equal(JSON.parse(readFileSync(out, 'utf8')).completed.length, 1);
+  const refused = join(dir, 'refused.json');
+  assert.equal((await cli(['run', '-', '--out', refused, '--target', 'ffffff'], JSON.stringify(FRAME))).code, 1); assert.ok(!existsSync(refused));
+});
+
+test('an answer that cannot be saved is printed, because the command already ran', async t => {
+  const { cli, dir } = await live(t), out = join(dir, 'taken');
+  mkdirSync(out);
+  const { code, json, err } = await cli(['run', '-', '--out', out, ...target], JSON.stringify(FRAME));
+  assert.equal(code, 1); assert.equal(json.ok, true); assert.ok(json.refs.card); assert.match(err, /was not saved.*Do not resend/);
+});
+
+test('result prints what run would have printed', async t => {
+  let release;
+  const { cli } = await openCli(t, () => new Promise(resolve => { release = () => resolve({ ok: true, data: { id: '1:2' }, refs: { card: '1:2' } }); }), { commandTimeout: 60 });
+  const lost = await cli(['run', '-', ...target], JSON.stringify(FRAME));
+  assert.equal(lost.code, 1); assert.equal(lost.json.outcome, 'unknown');
+  const [, id] = lost.json.error.match(/result (\S+)$/);
+  const waiting = await cli(['result', id]);
+  assert.equal(waiting.code, 0); assert.deepEqual(waiting.json, { pending: true, delivered: true });
+  release();
+  const found = await until(() => cli(['result', id]), answer => !answer.json.pending);
+  assert.equal(found.code, 0); assert.equal(found.out, '{"ok":true,"data":{"id":"1:2"},"refs":{"card":"1:2"}}\n');
+  const none = await cli(['result', 'nothing']);
+  assert.equal(none.code, 1); assert.equal(none.out, ''); assert.match(none.err, /not found.*Read the document/);
+});
+
+test('status names a pending command and, once its plugin is gone, what to ask the person', async t => {
+  const { cli, commands } = await openCli(t, () => null, { commandTimeout: 300 });
+  const run = cli(['run', '-', ...target], JSON.stringify(FRAME));
+  await until(() => commands.length, count => count > 0);
+  const busy = await cli(['status']);
+  assert.deepEqual(busy.json, { connected: true, document: 'Doc', pending: { id: busy.json.pending.id, delivered: true } });
+  await run;
+  const stuck = await cli(['status']);
+  assert.equal(stuck.code, 0); assert.match(stuck.out, /^[^\n]+\n$/);
+  assert.equal(stuck.json.connected, false); assert.deepEqual(stuck.json.pending, busy.json.pending);
+  assert.match(stuck.json.note, /person at the computer.*open Design Bridge in Figma and click 'Use this document'.*unknown.*before repeating/);
+});
+
+test('help names every command, and only those', async t => {
+  const { cli } = await echo(t), { out, code } = await cli(['help']);
+  assert.equal(code, 0); assert.ok(Buffer.byteLength(out) <= 1200, Buffer.byteLength(out) + ' bytes');
+  assert.deepEqual(out.match(/^[a-z]+(?=[ :])/gm).sort(), ['document', 'export', 'find', 'fonts', 'get', 'handoff', 'result', 'rotate', 'run', 'selection', 'start', 'status', 'styles', 'tree', 'variables']);
+});
