@@ -73,7 +73,7 @@ test('plugin validates operations, cleans failed creations, resolves batch refs 
   assert.equal(result.ok, true, result.error);
   assert.deepEqual(result.data, { id: result.data.id });
   const { collections, variables } = (await run('read-variables', { op: 'variables' })).data;
-  assert.deepEqual(Object.keys(variables[0].valuesByMode[collections[0].defaultModeId]), ['r', 'g', 'b', 'a']);
+  assert.equal(variables[0].valuesByMode[collections[0].defaultModeId], '#F3F4F6');
   figma.variables.createVariable = () => { throw 'plain string failure'; };
   result = await run('strerr', { op: 'variable.upsert', collectionId: collection.id, name: 'color/other', type: 'COLOR', value: '#000000' });
   assert.equal(result.ok, false); assert.equal(result.error, 'plain string failure', 'non-Error throws keep their message');

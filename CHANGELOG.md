@@ -7,6 +7,9 @@
 - Every command except `status` and `document` needs `--target <code>` from `design-bridge status`.
 - `design-bridge start` and `status --wait`.
 - `get` and `selection` leave out defaults and shorten paints, padding and bindings; `get` takes `fields` and `raw: true`. Operations that change the document answer with `{ id }`, or with the node when the command says `"return": "node"`.
+- New reads: `tree` outlines a page or node with one line per node, `find` searches by name, type, text or component. Both say when they left something out.
+- `document`, `styles` and `variables` return short items with hex colours and `{ alias: id }`, which `style.upsert` and `variable.upsert` take back; `styles` and `variables` filter by `query`. `fonts` needs a `query` and returns at most 100 families.
+- A property that Figma fails to read is named in the node's `warnings`.
 - The agent skill lives in `skill/`.
 - A privacy scan runs with `npm test`.
 

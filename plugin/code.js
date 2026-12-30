@@ -9,7 +9,7 @@ const STYLE_PROPS = {
   GRID: ['name', 'description', 'layoutGrids']
 };
 const FACTORIES = { FRAME: 'createFrame', RECTANGLE: 'createRectangle', ELLIPSE: 'createEllipse', TEXT: 'createText', COMPONENT: 'createComponent', LINE: 'createLine', VECTOR: 'createVector', SECTION: 'createSection' };
-const READ_OPS = new Set(['context', 'document', 'selection', 'get', 'styles', 'variables', 'fonts', 'export', 'handoff']);
+const READ_OPS = new Set(['context', 'document', 'selection', 'get', 'tree', 'find', 'styles', 'variables', 'fonts', 'export', 'handoff']);
 NODE_PROPS.add('componentPropertyReferences');
 NODE_PROPS.add('isExposedInstance');
 // A compact read leaves out a property that equals its entry here. '*' covers the types without their own entry.
@@ -26,7 +26,7 @@ const DEFAULTS = {
   layoutAlign: 'INHERIT', layoutGrow: 0, layoutPositioning: 'AUTO', layoutSizingHorizontal: { '*': 'FIXED', TEXT: 'HUG' }, layoutSizingVertical: { '*': 'FIXED', TEXT: 'HUG' },
   textAlignHorizontal: 'LEFT', textAlignVertical: 'TOP', textAutoResize: 'WIDTH_AND_HEIGHT', textTruncation: 'DISABLED', maxLines: null, hyperlink: null,
   lineHeight: { unit: 'AUTO' }, letterSpacing: { unit: 'PERCENT', value: 0 }, paragraphSpacing: 0, paragraphIndent: 0, textCase: 'ORIGINAL', textDecoration: 'NONE',
-  componentPropertyReferences: { '*': null, COMPONENT: {} }, isExposedInstance: false
+  componentPropertyReferences: { '*': null, COMPONENT: {} }, isExposedInstance: false, description: ''
 };
 const PAINT_DEFAULTS = { visible: true, opacity: 1, blendMode: 'NORMAL' };
 // A part is left out when it equals its whole, whatever the whole is.
@@ -86,12 +86,10 @@ function paints(values) {
 async function snapshot(value, depth, budget) {
   const result = { id: value.id, type: value.type, name: value.name };
   if (value.parent) result.parentId = value.parent.id;
-  for (const key of NODE_PROPS) {
-    if (key in value) { try { result[key] = value[key]; } catch (_) { /* Unsupported getter on this node type. */ } }
-  }
-  for (const key of ['boundVariables', 'componentProperties', 'componentPropertyDefinitions', 'variantProperties', 'absoluteBoundingBox']) {
+  for (const key of [...NODE_PROPS, 'boundVariables', 'componentProperties', 'componentPropertyDefinitions', 'variantProperties', 'absoluteBoundingBox']) {
     if (key === 'componentPropertyDefinitions' && value.type === 'COMPONENT' && value.parent && value.parent.type === 'COMPONENT_SET') continue;
     if (key in value) {
+      // A missing property reads as its default, so one that failed has to be named.
       try { result[key] = value[key]; }
       catch (error) { (result.warnings || (result.warnings = [])).push(key + ': ' + error.message); }
     }
@@ -102,7 +100,7 @@ async function snapshot(value, depth, budget) {
       result.mainComponent = main && { id: main.id, name: main.name };
     } catch (error) { (result.warnings || (result.warnings = [])).push('mainComponent: ' + error.message); }
   }
-  if (value.type === 'TEXT' && [...RANGE_PROPS].some(k => k in value && value[k] === figma.mixed)) result.textSegments = value.getStyledTextSegments([...RANGE_PROPS]);
+  if (value.type === 'TEXT' && [...RANGE_PROPS].some(k => result[k] === figma.mixed)) result.textSegments = value.getStyledTextSegments([...RANGE_PROPS]);
   if (value.type === 'PAGE') await value.loadAsync(); // Its children do not exist before that.
   if ('children' in value) {
     result.childCount = value.children.length;
@@ -163,15 +161,16 @@ function compact(raw, fields) {
   const result = { id: raw.id, type: raw.type, name: raw.name };
   const put = (key, value, informative) => { if (value !== undefined && (fields ? fields.includes(key) : informative)) result[key] = value; };
   const filled = value => !!value && Object.keys(value).length > 0;
+  const folded = PADDINGS.every(side => side in raw); // One that could not be read keeps the others apart.
   put('parentId', raw.parentId, true);
   put('component', raw.mainComponent, true);
   for (const key of NODE_PROPS) {
     if (!(key in raw) || key === 'name') continue;
-    if (key === 'paddingTop') {
+    if (key === 'paddingTop' && folded) {
       const [top, right, bottom, left] = PADDINGS.map(side => compactValue(side, raw[side]));
       put('padding', top !== bottom || right !== left ? [top, right, bottom, left] : top !== right ? [top, right] : top, PADDINGS.some(side => raw[side] !== DEFAULTS[side]));
     }
-    put(key, compactValue(key, raw[key]), !PADDINGS.includes(key) && !same(raw[key], key in WHOLE ? raw[WHOLE[key]] : defaultOf(key, raw.type)));
+    put(key, compactValue(key, raw[key]), !(folded && PADDINGS.includes(key)) && !same(raw[key], key in WHOLE ? raw[WHOLE[key]] : defaultOf(key, raw.type)));
   }
   const bound = raw.boundVariables || {}, values = raw.componentProperties && {}, variables = {};
   for (const key of Object.keys(raw.componentProperties || {})) values[key] = raw.componentProperties[key].value;
@@ -200,6 +199,92 @@ function compact(raw, fields) {
     return part;
   });
   return result;
+}
+/** A test for "contains this part, in any letter case". Without a query everything passes. */
+function contains(query, label) {
+  if (query === undefined) return () => true;
+  const part = required(query, label).toLowerCase();
+  return value => value.toLowerCase().includes(part);
+}
+/** A name or text for a list; … at the end says it was cut. */
+function clip(value, length) {
+  const cut = Array.from(value).slice(0, length).join('');
+  return cut.length < value.length ? cut + '…' : cut;
+}
+/** One quoted line, whatever the document holds: line separators and direction marks are escaped like control characters. */
+function quoted(value, length) {
+  return JSON.stringify(clip(value, length)).replace(/[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+const variantSet = component => component.parent && component.parent.type === 'COMPONENT_SET' ? component.parent : null;
+async function outlineLine(value, hiddenChildren) {
+  const parts = [value.id, value.type, quoted(value.name, 80)];
+  if ('width' in value) parts.push(round(value.width, 100) + '×' + round(value.height, 100));
+  const direction = { HORIZONTAL: 'H', VERTICAL: 'V' }[value.layoutMode];
+  if (direction) parts.push(direction);
+  else if (value.layoutMode && value.layoutMode !== 'NONE') parts.push(value.layoutMode);
+  if (direction && value.itemSpacing) parts.push('gap' + round(value.itemSpacing, 100));
+  if (value.type === 'TEXT') parts.push(quoted(value.characters, 40));
+  if (value.type === 'INSTANCE') {
+    try {
+      const main = await value.getMainComponentAsync(), set = variantSet(main);
+      parts.push('→' + quoted((set ? set.name + '/' : '') + main.name, 80));
+    } catch (_) { parts.push('→?'); } // Also when there is no main component any more.
+  }
+  if (value.visible === false) parts.push('hidden');
+  if (hiddenChildren) parts.push('(+' + hiddenChildren + ')');
+  return parts.join(' ');
+}
+async function outline(root, depth, maxNodes) {
+  const top = { value: root, level: 0 }, items = [top];
+  // Level by level, so a large first screen cannot use up the budget before its siblings are listed.
+  for (const item of items) {
+    if (item.value.type === 'PAGE') await item.value.loadAsync();
+    const children = 'children' in item.value ? item.value.children : [];
+    item.children = (item.level < depth ? children.slice(0, maxNodes - items.length) : []).map(value => ({ value, level: item.level + 1 }));
+    item.hidden = children.length - item.children.length;
+    items.push(...item.children);
+  }
+  const lines = [];
+  const print = async item => {
+    lines.push('  '.repeat(item.level) + await outlineLine(item.value, item.hidden));
+    for (const child of item.children) await print(child);
+  };
+  await print(top);
+  return { tree: lines.join('\n'), nodes: lines.length, truncated: items.some(item => item.hidden > 0) };
+}
+async function find(command, context) {
+  const limit = command.limit === undefined ? 50 : command.limit;
+  assert(Number.isInteger(limit) && limit >= 1 && limit <= 500, 'limit must be 1–500');
+  assert(['name', 'type', 'text', 'component'].some(key => command[key] !== undefined), 'find needs name, type, text or component');
+  const named = contains(command.name, 'name'), worded = contains(command.text, 'text');
+  const type = command.type === undefined ? undefined : required(command.type, 'type').toUpperCase();
+  const component = command.component === undefined ? undefined : id(command.component, context);
+  if (component) {
+    const source = await figma.getNodeByIdAsync(component); // null for a component of a library
+    assert(!source || ['COMPONENT', 'COMPONENT_SET'].includes(source.type), 'component must be the ID of a component or component set');
+  }
+  const scope = command.in === undefined ? figma.currentPage : await loadedNode(command.in, context);
+  assert('children' in scope, 'The node in "in" has no children to search');
+  const matches = [], warnings = [];
+  const fits = value => (!type || value.type === type) && named(value.name) && (command.text === undefined || value.type === 'TEXT' && worded(value.characters)) && (!component || value.type === 'INSTANCE');
+  let truncated = false;
+  for (const root of scope.type === 'DOCUMENT' ? scope.children : [scope]) {
+    if (root.type === 'PAGE') await root.loadAsync();
+    for (const value of root.findAll(fits)) {
+      if (component) {
+        try {
+          const main = await value.getMainComponentAsync();
+          if (!main || main.id !== component && (!variantSet(main) || main.parent.id !== component)) continue;
+        } catch (error) { warnings.push(value.id + ' component: ' + error.message); continue; }
+      }
+      if (matches.length === limit) { truncated = true; break; }
+      const path = [];
+      for (let up = value.parent; up && up.id !== scope.id; up = up.parent) path.unshift(clip(up.name, 80));
+      matches.push({ id: value.id, type: value.type, name: clip(value.name, 80), path: path.join(' > ') });
+    }
+    if (truncated) break;
+  }
+  return Object.assign({ matches, truncated }, warnings.length && { warnings });
 }
 async function loadFonts(target, fontName) {
   if (fontName) { await figma.loadFontAsync(fontName); return; }
@@ -258,6 +343,44 @@ async function create(spec, context, parent) {
     return created;
   } catch (error) { created.remove(); throw error; }
 }
+/** Every local style with its native values. */
+async function localStyles() {
+  const data = [];
+  for (const kind of Object.keys(STYLE_PROPS)) {
+    const styles = await figma['getLocal' + { PAINT: 'Paint', TEXT: 'Text', EFFECT: 'Effect', GRID: 'Grid' }[kind] + 'StylesAsync']();
+    for (const style of styles) {
+      const entry = { id: style.id, type: style.type };
+      for (const prop of STYLE_PROPS[kind]) entry[prop] = style[prop];
+      data.push(entry);
+    }
+  }
+  return data;
+}
+async function localVariables() { return { collections: (await figma.variables.getLocalVariableCollectionsAsync()).map(collectionInfo), variables: (await figma.variables.getLocalVariablesAsync()).map(variableInfo) }; }
+/** A paint as style.upsert takes it: a solid colour is hex, a gradient or image keeps its native form. */
+function writablePaint(paint) {
+  const solid = paint.type === 'SOLID', result = {};
+  for (const key of Object.keys(paint)) {
+    if (paint[key] === PAINT_DEFAULTS[key] || solid && key === 'opacity' || key === 'boundVariables' && !Object.keys(paint[key]).length) continue;
+    result[key] = solid && key === 'color' ? hex(paint.color, paint.opacity) : rounded(paint[key], 1e6);
+  }
+  return result;
+}
+function compactStyle(style) {
+  const result = {};
+  for (const key of Object.keys(style)) if (!same(style[key], DEFAULTS[key])) result[key] = key === 'paints' ? style.paints.map(writablePaint) : compactValue(key, style[key]);
+  return result;
+}
+/** Values as variable.upsert takes them: a hex colour, { alias: id }, or the plain value. */
+function compactVariable(variable) {
+  const result = Object.assign({}, variable, { valuesByMode: {} });
+  for (const modeId of Object.keys(variable.valuesByMode)) {
+    const value = variable.valuesByMode[modeId];
+    result.valuesByMode[modeId] = value && value.type === 'VARIABLE_ALIAS' ? { alias: value.id } : variable.resolvedType === 'COLOR' ? hex(value) : rounded(value, 1e6);
+  }
+  if (same(variable.scopes, ['ALL_SCOPES'])) delete result.scopes;
+  return result;
+}
 function collectionInfo(c) { return { id: c.id, name: c.name, modes: c.modes, defaultModeId: c.defaultModeId, variableIds: c.variableIds }; }
 function variableInfo(v) { return { id: v.id, name: v.name, resolvedType: v.resolvedType, variableCollectionId: v.variableCollectionId, valuesByMode: v.valuesByMode, scopes: v.scopes }; }
 async function handoff(root, context, maxNodes) {
@@ -301,8 +424,8 @@ async function handoff(root, context, maxNodes) {
     capturedAt: new Date().toISOString(),
     document: { name: figma.root.name },
     root: tree, components,
-    styles: await operation({ op: 'styles' }, context),
-    variables: await operation({ op: 'variables' }, context),
+    styles: await localStyles(),
+    variables: await localVariables(),
     nodeCount: count, warnings
   };
   // UTF-16 length times three bounds UTF-8 size, including the bridge envelope.
@@ -338,8 +461,9 @@ async function operation(command, context) {
     }
     case 'context': return { document: figma.root.name, page: { id: figma.currentPage.id, name: figma.currentPage.name }, selection: figma.currentPage.selection.map(n => ({ id: n.id, type: n.type, name: n.name })) };
     case 'document': {
-      const page = figma.currentPage, full = nodes => Promise.all(nodes.map(n => snapshot(n, 0, { remaining: 0 })));
-      return { name: figma.root.name, page: (await full([page]))[0], pages: figma.root.children.map(p => ({ id: p.id, name: p.name })), selection: await full(page.selection), nodes: await full(page.children.slice(0, 200)), truncated: page.children.length > 200 };
+      const page = figma.currentPage, short = p => ({ id: p.id, name: p.name });
+      const item = n => ({ id: n.id, type: n.type, name: n.name, x: round(n.x, 100), y: round(n.y, 100), width: round(n.width, 100), height: round(n.height, 100) });
+      return { name: figma.root.name, page: short(page), pages: figma.root.children.map(short), selection: page.selection.map(item), nodes: page.children.slice(0, 200).map(item), truncated: page.children.length > 200 };
     }
     case 'selection': return (await Promise.all(figma.currentPage.selection.map(n => snapshot(n, 2, { remaining: 200 })))).map(raw => compact(raw));
     case 'get': {
@@ -353,20 +477,32 @@ async function operation(command, context) {
       const raw = await snapshot(await loadedNode(command.nodeId, context), depth, { remaining: 500 });
       return command.raw === true ? raw : compact(raw, fields);
     }
-    case 'fonts': return figma.listAvailableFontsAsync();
-    case 'styles': {
-      const data = [];
-      for (const kind of Object.keys(STYLE_PROPS)) {
-        const styles = await figma['getLocal' + { PAINT: 'Paint', TEXT: 'Text', EFFECT: 'Effect', GRID: 'Grid' }[kind] + 'StylesAsync']();
-        for (const style of styles) {
-          const entry = { id: style.id, type: style.type };
-          for (const prop of STYLE_PROPS[kind]) entry[prop] = style[prop];
-          data.push(entry);
-        }
-      }
-      return data;
+    case 'tree': {
+      const depth = command.depth === undefined ? 3 : command.depth, maxNodes = command.maxNodes === undefined ? 300 : command.maxNodes;
+      assert(Number.isInteger(depth) && depth >= 0 && depth <= 20, 'depth must be 0–20');
+      assert(Number.isInteger(maxNodes) && maxNodes >= 1 && maxNodes <= 2000, 'maxNodes must be 1–2000');
+      return outline(command.nodeId === undefined ? figma.currentPage : await loadedNode(command.nodeId, context), depth, maxNodes);
     }
-    case 'variables': return { collections: (await figma.variables.getLocalVariableCollectionsAsync()).map(collectionInfo), variables: (await figma.variables.getLocalVariablesAsync()).map(variableInfo) };
+    case 'find': return find(command, context);
+    case 'fonts': {
+      assert(command.query !== undefined, 'fonts needs a query, a part of the family name: {"op":"fonts","query":"Inter"}');
+      const wanted = contains(command.query, 'query'), families = new Map();
+      for (const { fontName: { family, style } } of await figma.listAvailableFontsAsync()) {
+        if (wanted(family)) families.set(family, (families.get(family) || []).concat(style));
+      }
+      return { families: [...families].slice(0, 100).map(([family, styles]) => ({ family, styles })), truncated: families.size > 100 };
+    }
+    case 'styles': {
+      const wanted = contains(command.query, 'query');
+      return (await localStyles()).filter(style => wanted(style.name)).map(compactStyle);
+    }
+    case 'variables': {
+      const wanted = contains(command.query, 'query'), { collections, variables } = await localVariables();
+      return {
+        collections: collections.map(c => ({ id: c.id, name: c.name, modes: c.modes, defaultModeId: c.defaultModeId })), // each variable names its collection
+        variables: variables.filter(variable => wanted(variable.name)).map(compactVariable)
+      };
+    }
     case 'node.create': return brief(await create(command, context));
     case 'image.create': {
       assert(Array.isArray(command.bytes) && command.bytes.length > 0 && command.bytes.length <= 1500000, 'Image must contain 1–1500000 bytes');
