@@ -12,3 +12,20 @@
 ## 0.2.0
 
 Local Figma plugin, loopback bridge and CLI. Starting point for the 0.3 work.
+
+### Baseline 0.2.0
+
+Measured on 2026-12-30 in a live Figma document with the 0.2.0 plugin: `examples/starter.json` (24 operations) run in an empty file, then reads of the screen it creates. Sizes are bytes of unindented JSON, whole answer. `test/fixtures/` keeps the batch answer whole and the `data` of the depth-5 `get` and of the `handoff`; the token budget test compares against them.
+
+| Answer | Bytes |
+| --- | ---: |
+| Starter batch, request | 7,041 |
+| Starter batch, answer | 21,542 |
+| `get` of the screen, depth 2 (16 nodes) | 25,049 |
+| `get` of the screen, depth 5 (18 nodes) | 28,069 |
+| `handoff` of the screen (23 nodes) | 51,605 |
+| `export` as PNG (the image itself is 49,081 bytes) | 171,400 |
+| `document` | 5,458 |
+| `styles` | 2,124 |
+| `variables` | 1,652 |
+| `fonts` (every installed style, 9,437 on the test machine) | 560,651 |
