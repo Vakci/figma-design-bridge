@@ -498,12 +498,14 @@ function markGone(mark) {
  */
 async function rollback(context) {
   let undone = false, whole = false;
+  // A start mark that is gone before the undo was not taken by it: the person removed it, or their own undo did.
+  const intact = !context.mark.removed;
   try {
     const end = makeMark();
     // No await between these. Seen in live Figma: undo with changes still uncommitted also takes back the step before them.
     try { figma.commitUndo(); figma.triggerUndo(); } finally { undone = markGone(end); }
   } catch (_) { /* The start mark and the comparison tell. */ }
-  try { whole = markGone(context.mark); } catch (_) { /* It counts as still there. */ }
+  try { whole = markGone(context.mark) && intact; } catch (_) { /* It counts as still there. */ }
   const leftovers = await differences(context);
   context.undone = undone && whole && !leftovers.length;
   // New nodes land on the open page, so a batch that is sent again has to start from the same one, unless the person has moved on.

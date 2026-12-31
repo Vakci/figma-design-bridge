@@ -218,6 +218,14 @@ both('a start mark that the person deleted does not make up for an undo that did
   honest(result, fake, before); assert.equal(result.rolledBack, false);
 });
 
+both('a start mark that the person deleted never counts as taken back by the undo', async merged => {
+  const { run, figma, fake, text, person, before } = await open('works', merged);
+  meanwhile(figma, 'getNodeByIdAsync', failing(), () => person(() => { const [mark] = marks(fake); figma.currentPage.children.find(node => node.id === mark.id).remove(); }));
+  const result = await run(atomic(update(text.id, { name: text.name }), FAILS));
+  honest(result, fake, before);
+  assert.equal(fake.document().get(text.id).autoRename, false, 'it did stay'); assert.equal(result.rolledBack, false);
+});
+
 test('an edit by hand to a node the batch changed, right after the undo, ends in rolledBack false', async () => {
   const { run, figma, fake, card, person, before } = await open();
   replace(figma, 'triggerUndo', original => () => { original(); person(() => { card.x = 77; }); });
