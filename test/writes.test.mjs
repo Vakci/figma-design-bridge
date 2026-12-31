@@ -298,7 +298,7 @@ test('501 nodes are refused at the operation that crosses the limit, 500 are mad
 
 test('validation knows exactly the operations the plugin runs, and passes what works today', () => {
   const { evaluate } = open(), source = readFileSync(new URL('../plugin/code.js', import.meta.url), 'utf8');
-  const cases = [...source.slice(source.indexOf('async function operation(')).matchAll(/case '([a-z]+(?:\.[a-zA-Z]+)?)'/g)].map(match => match[1]);
+  const cases = [...source.slice(source.indexOf('async function operation(')).matchAll(/case '([a-z]+(?:\.[a-zA-Z]+)*)'/g)].map(match => match[1]);
   assert.deepEqual([...evaluate('Object.keys(OPERATIONS)')].sort(), cases.sort());
   const ink = [{ type: 'SOLID', color: '#17211B', boundVariables: { color: { type: 'VARIABLE_ALIAS', id: 'VariableID:1:2' } } }], helpers = [
     { op: 'node.create', ...frame('card', { width: 320 }, [text('title', '$literal', { textStyleId: 'S:example,', fills: ink }), frame('empty')]), parentId: '1:2' },

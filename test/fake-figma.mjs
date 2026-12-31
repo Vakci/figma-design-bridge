@@ -35,31 +35,36 @@ const ENUMS = {
   strokeAlign: words('CENTER INSIDE OUTSIDE'), maskType: words('ALPHA VECTOR LUMINANCE'),
   textAlignHorizontal: words('LEFT CENTER RIGHT JUSTIFIED'), textAlignVertical: words('TOP CENTER BOTTOM'),
   textAutoResize: words('NONE WIDTH_AND_HEIGHT HEIGHT TRUNCATE'), textTruncation: words('DISABLED ENDING'),
+  overflowDirection: words('NONE HORIZONTAL VERTICAL BOTH'), counterAxisAlignContent: words('AUTO SPACE_BETWEEN'),
   textCase: words('ORIGINAL UPPER LOWER TITLE SMALL_CAPS SMALL_CAPS_FORCED'), textDecoration: words('NONE UNDERLINE STRIKETHROUGH')
 };
 const PAINT_KEYS = { SOLID: ['color', 'boundVariables'], IMAGE: words('scaleMode imageHash imageTransform scalingFactor rotation filters') };
 for (const kind of words('LINEAR RADIAL ANGULAR DIAMOND')) PAINT_KEYS['GRADIENT_' + kind] = ['gradientTransform', 'gradientStops'];
 const EFFECT_KEYS = { DROP_SHADOW: words('color offset radius visible blendMode'), LAYER_BLUR: ['radius', 'visible'] };
+const PATHS = { M: 2, L: 2, Q: 4, C: 6, Z: 0 }; // The commands of vectorPaths, and how many numbers follow each.
+const PLATFORMS = words('WEB ANDROID iOS');
 EFFECT_KEYS.INNER_SHADOW = EFFECT_KEYS.DROP_SHADOW; EFFECT_KEYS.BACKGROUND_BLUR = EFFECT_KEYS.LAYER_BLUR;
 
 // Which property exists on which node type follows plugin-api.d.ts of @figma/plugin-typings 1.143.0. The values of a new node are
-// those of fixtures/fresh-nodes-raw.json, captured live; GROUP, BOOLEAN_OPERATION, COMPONENT_SET and the styles are not in it.
+// those of fixtures/fresh-nodes-raw.json, captured live; GROUP, BOOLEAN_OPERATION, COMPONENT_SET, POLYGON, STAR and the styles are not in it, nor are
+// the properties that the plugin reads since 0.3 (cornerSmoothing, strokeMiterLimit, arcData, overflowDirection, counterAxisAlignContent, exportSettings).
 const solid = (gray, more) => [{ type: 'SOLID', visible: true, opacity: 1, blendMode: 'NORMAL', color: { r: gray, g: gray, b: gray }, boundVariables: {}, ...more }];
 const all = (keys, value) => Object.fromEntries(keys.map(key => [key, value]));
-const SCENE = { name: '', x: 0, y: 0, width: 100, height: 100, visible: true, locked: false, componentPropertyReferences: null, boundVariables: {}, resolvedVariableModes: {} };
+const SCENE = { name: '', x: 0, y: 0, width: 100, height: 100, visible: true, locked: false, componentPropertyReferences: null, exportSettings: [], boundVariables: {}, resolvedVariableModes: {} };
 const LAYER = { ...SCENE, ...all(words('minWidth maxWidth minHeight maxHeight'), null), rotation: 0, opacity: 1, blendMode: 'PASS_THROUGH', effects: [], layoutAlign: 'INHERIT', layoutGrow: 0, layoutPositioning: 'AUTO', layoutSizingHorizontal: 'FIXED', layoutSizingVertical: 'FIXED', effectStyleId: '', isMask: false, maskType: 'ALPHA', constrainProportions: false };
 const GEOMETRY = { fills: [], strokes: [], strokeWeight: 1, strokeAlign: 'INSIDE', strokeJoin: 'MITER', dashPattern: [], fillStyleId: '', strokeStyleId: '' };
-const CORNER = { cornerRadius: 0 };
+const CORNER = { cornerRadius: 0, cornerSmoothing: 0 };
 const BOX = { ...CORNER, ...all(CORNERS, 0) };
 const PINNED = { constraints: { horizontal: 'MIN', vertical: 'MIN' } };
-const SHAPE = { ...LAYER, ...GEOMETRY, strokeCap: 'NONE' };
-const FRAME = {
+const SHAPE = { ...LAYER, ...GEOMETRY, strokeCap: 'NONE', strokeMiterLimit: 4 };
+const AUTO_LAYOUT = {
   ...SHAPE, ...PINNED, ...BOX, ...all(SIDES, 1), fills: solid(1), clipsContent: true, layoutMode: 'NONE', primaryAxisSizingMode: 'AUTO', counterAxisSizingMode: 'FIXED', primaryAxisAlignItems: 'MIN', counterAxisAlignItems: 'MIN',
-  ...all(words('paddingTop paddingRight paddingBottom paddingLeft itemSpacing'), 0), counterAxisSpacing: 0, layoutWrap: 'NO_WRAP', layoutGrids: [], gridStyleId: '', strokesIncludedInLayout: false, itemReverseZIndex: false
+  ...all(words('paddingTop paddingRight paddingBottom paddingLeft itemSpacing'), 0), counterAxisSpacing: 0, counterAxisAlignContent: 'AUTO', layoutWrap: 'NO_WRAP', layoutGrids: [], gridStyleId: '', strokesIncludedInLayout: false, itemReverseZIndex: false
 };
+const FRAME = { ...AUTO_LAYOUT, overflowDirection: 'NONE' };
 const FONT = { fontName: { family: 'Inter', style: 'Regular', variationSettings: { slnt: 0, wght: 400 } }, fontSize: 12, lineHeight: { unit: 'AUTO' }, letterSpacing: { unit: 'PERCENT', value: 0 }, paragraphSpacing: 0, paragraphIndent: 0, textCase: 'ORIGINAL', textDecoration: 'NONE' };
 const TEXT = { ...FONT, characters: '', textAlignHorizontal: 'LEFT', textAlignVertical: 'TOP', textAutoResize: 'WIDTH_AND_HEIGHT', textStyleId: '', textTruncation: 'DISABLED', maxLines: null, hyperlink: null };
-const ROUNDED = { cornerRadius: 2, ...all(CORNERS, 2) };
+const ROUNDED = { ...CORNER, cornerRadius: 2, ...all(CORNERS, 2) };
 const GRAY = solid(Math.fround(217 / 255));
 const STYLE = { name: '', description: '' };
 const styleSetters = words('setFillStyleIdAsync setStrokeStyleIdAsync');
@@ -69,34 +74,36 @@ const SCENE_MEMBERS = [...NODE, ...words('absoluteBoundingBox resize resizeWitho
 const LAYER_MEMBERS = [...SCENE_MEMBERS, 'absoluteRenderBounds', 'setEffectStyleIdAsync']; // A section has no render bounds.
 const SHAPE_MEMBERS = [...LAYER_MEMBERS, ...styleSetters];
 const FRAME_MEMBERS = [...SHAPE_MEMBERS, ...CONTAINER, 'setGridStyleIdAsync'];
-const COMPONENT_MEMBERS = [...FRAME_MEMBERS, 'componentPropertyDefinitions', 'addComponentProperty'];
+const COMPONENT_MEMBERS = [...FRAME_MEMBERS, ...words('componentPropertyDefinitions addComponentProperty editComponentProperty deleteComponentProperty')];
 const TEXT_MEMBERS = [...SHAPE_MEMBERS, ...words('setTextStyleIdAsync getStyledTextSegments getRangeAllFontNames'), ...RANGE.map(key => 'setRange' + key[0].toUpperCase() + key.slice(1) + (key.endsWith('Id') ? 'Async' : ''))];
 const kind = (family, props, members) => ({ family, props, members: new Set(members) });
 const KINDS = {
   DOCUMENT: kind('node', { name: 'Untitled' }, [...NODE.filter(key => !['clone', 'exportAsync'].includes(key)), ...CONTAINER]),
-  PAGE: kind('node', { name: 'Page' }, [...NODE, ...CONTAINER, 'loadAsync', 'selection']),
+  PAGE: kind('node', { name: 'Page', exportSettings: [] }, [...NODE, ...CONTAINER, 'loadAsync', 'selection']),
   SECTION: kind('node', { ...SCENE, ...GEOMETRY, ...ROUNDED, name: 'Section', width: 496, height: 496, fills: solid(Math.fround(68 / 255)), strokes: solid(1, { opacity: Math.fround(0.1) }) }, [...SCENE_MEMBERS, ...styleSetters, ...CONTAINER]),
   GROUP: kind('node', { ...LAYER, name: 'Group' }, [...LAYER_MEMBERS, ...CONTAINER]),
   BOOLEAN_OPERATION: kind('node', { ...SHAPE, ...CORNER, name: 'Union', fills: GRAY }, [...SHAPE_MEMBERS, ...CONTAINER]),
   RECTANGLE: kind('node', { ...SHAPE, ...PINNED, ...BOX, ...all(SIDES, 1), name: 'Rectangle', fills: GRAY }, SHAPE_MEMBERS),
-  ELLIPSE: kind('node', { ...SHAPE, ...PINNED, ...CORNER, name: 'Ellipse', fills: GRAY }, SHAPE_MEMBERS),
-  VECTOR: kind('node', { ...SHAPE, ...PINNED, ...CORNER, name: 'Vector', strokes: solid(0), strokeAlign: 'CENTER' }, SHAPE_MEMBERS),
+  ELLIPSE: kind('node', { ...SHAPE, ...PINNED, ...CORNER, name: 'Ellipse', fills: GRAY, arcData: { startingAngle: 0, endingAngle: Math.fround(2 * Math.PI), innerRadius: 0 } }, SHAPE_MEMBERS),
+  POLYGON: kind('node', { ...SHAPE, ...PINNED, ...CORNER, name: 'Polygon', fills: GRAY, pointCount: 3 }, SHAPE_MEMBERS),
+  STAR: kind('node', { ...SHAPE, ...PINNED, ...CORNER, name: 'Star', fills: GRAY, pointCount: 5, innerRadius: Math.fround(0.381966) }, SHAPE_MEMBERS),
+  VECTOR: kind('node', { ...SHAPE, ...PINNED, ...CORNER, name: 'Vector', strokes: solid(0), strokeAlign: 'CENTER', vectorPaths: [] }, SHAPE_MEMBERS),
   LINE: kind('node', { ...SHAPE, ...PINNED, name: 'Line', height: 0, strokes: solid(0), strokeAlign: 'CENTER' }, SHAPE_MEMBERS),
   TEXT: kind('node', { ...SHAPE, ...PINNED, ...TEXT, name: 'Text', width: 0, height: 15, fills: solid(0), strokeAlign: 'OUTSIDE' }, TEXT_MEMBERS),
   FRAME: kind('node', { ...FRAME, name: 'Frame' }, FRAME_MEMBERS),
-  COMPONENT: kind('node', { ...FRAME, name: 'Component', fills: solid(1, { visible: false }), clipsContent: false, componentPropertyReferences: {} }, [...COMPONENT_MEMBERS, 'variantProperties', 'createInstance']),
-  COMPONENT_SET: kind('node', { ...FRAME, name: 'Component set', fills: [] }, COMPONENT_MEMBERS),
-  INSTANCE: kind('node', { ...FRAME, name: 'Instance', isExposedInstance: false, componentProperties: {}, variantProperties: null }, [...FRAME_MEMBERS, 'mainComponent', 'getMainComponentAsync', 'setProperties']),
+  COMPONENT: kind('node', { ...FRAME, name: 'Component', description: '', fills: solid(1, { visible: false }), clipsContent: false, componentPropertyReferences: {} }, [...COMPONENT_MEMBERS, 'variantProperties', 'createInstance']),
+  COMPONENT_SET: kind('node', { ...AUTO_LAYOUT, name: 'Component set', description: '', fills: [] }, [...COMPONENT_MEMBERS, 'defaultVariant']),
+  INSTANCE: kind('node', { ...FRAME, name: 'Instance', isExposedInstance: false, componentProperties: {}, variantProperties: null }, [...FRAME_MEMBERS, ...words('mainComponent getMainComponentAsync setProperties swapComponent detachInstance')]),
   PAINT_STYLE: kind('style', { ...STYLE, paints: [] }, words('id type remove')),
   TEXT_STYLE: kind('style', { ...STYLE, ...FONT, boundVariables: {} }, words('id type remove setBoundVariable')),
   EFFECT_STYLE: kind('style', { ...STYLE, effects: [] }, words('id type remove')),
   GRID_STYLE: kind('style', { ...STYLE, layoutGrids: [] }, words('id type remove')),
-  VARIABLE: kind('variable', { name: '', resolvedType: '', variableCollectionId: '', valuesByMode: {}, scopes: ['ALL_SCOPES'] }, words('id remove setValueForMode')),
-  COLLECTION: kind('collection', { name: '', modes: [], defaultModeId: '' }, words('id variableIds remove renameMode'))
+  VARIABLE: kind('variable', { name: '', resolvedType: '', variableCollectionId: '', valuesByMode: {}, scopes: ['ALL_SCOPES'], description: '', codeSyntax: {} }, words('id remove setValueForMode setVariableCodeSyntax removeVariableCodeSyntax')),
+  COLLECTION: kind('collection', { name: '', modes: [], defaultModeId: '' }, words('id variableIds remove renameMode addMode'))
 };
 const KNOWN = {};
 for (const { family, props, members } of Object.values(KINDS)) KNOWN[family] = new Set([...(KNOWN[family] || []), ...Object.keys(props), ...members]);
-const READONLY = new Set(words('width height boundVariables resolvedVariableModes componentProperties variantProperties resolvedType variableCollectionId valuesByMode modes defaultModeId textStyleId').concat(Object.values(STYLED)));
+const READONLY = new Set(words('width height boundVariables resolvedVariableModes componentProperties variantProperties resolvedType variableCollectionId valuesByMode codeSyntax modes defaultModeId textStyleId').concat(Object.values(STYLED)));
 const NULLABLE_NUMBERS = words('minWidth maxWidth minHeight maxHeight maxLines counterAxisSpacing');
 
 const fail = message => { throw new Error(message); };
@@ -108,7 +115,7 @@ function guard(members, label) {
   return new Proxy(members, { get(target, key) { return typeof key === 'symbol' || key === 'then' || key in target ? target[key] : fail(`fake-figma: ${label}.${key} is not modelled`); } });
 }
 
-function build({ dynamicPage = true, undo = 'works' } = {}) {
+function build({ dynamicPage = true, undo = 'works', modes: modeLimit = 1 } = {}) {
   const mixed = Symbol('figma.mixed');
   const messages = [], answers = new Map(), handlers = new Map(), handles = new Map();
   const loadedFonts = new Set(), loadedPages = new Set(['0:1']), images = new Map(), storage = new Map();
@@ -280,6 +287,28 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
     if (key === 'lineHeight' && value && value.unit === 'AUTO') return;
     if (!value || !['PIXELS', 'PERCENT'].includes(value.unit) || !Number.isFinite(value.value)) fail(`Property "${key}" expects { unit, value }`);
   }
+  /** The points of the paths, refusing what is not in the subset of SVG that Figma reads: absolute commands, everything apart by one space. */
+  function points(paths) {
+    return paths.flatMap(({ windingRule, data }) => {
+      if (!words('NONZERO EVENODD NONE').includes(windingRule) || typeof data !== 'string') fail('in set_vectorPaths: a path needs windingRule and data');
+      const tokens = data ? data.split(' ') : [], found = [];
+      for (let i = 0; i < tokens.length;) {
+        const command = tokens[i], count = Object.hasOwn(PATHS, command) && (i || command === 'M') ? PATHS[command] : fail('in set_vectorPaths: Failed to convert path. Invalid command at ' + command);
+        const numbers = tokens.slice(i + 1, i += count + 1).map(token => token === '' ? NaN : Number(token));
+        if (numbers.length < count || !numbers.every(Number.isFinite)) fail(`in set_vectorPaths: Failed to convert path. ${command} needs ${count} numbers`);
+        for (let n = 0; n < count; n += 2) found.push([numbers[n], numbers[n + 1]]);
+      }
+      return found;
+    });
+  }
+  function exportSetting(value) {
+    const image = ['PNG', 'JPG'].includes(value && value.format), allowed = ['format', 'contentsOnly', 'useAbsoluteBounds', 'suffix', 'colorProfile', ...image ? ['constraint'] : [], ...value && value.format === 'SVG' ? words('svgOutlineText svgIdAttribute svgSimplifyStroke') : []];
+    if (!image && !['SVG', 'PDF'].includes(value && value.format)) fail('in set_exportSettings: Invalid format: ' + (value && value.format));
+    const extra = Object.keys(value).filter(key => !allowed.includes(key));
+    if (extra.length) fail(`in set_exportSettings: Unrecognized key(s) for ${value.format}: ${extra.join(', ')}`);
+    if (value.constraint && (!['SCALE', 'WIDTH', 'HEIGHT'].includes(value.constraint.type) || !(value.constraint.value > 0))) fail('in set_exportSettings: Invalid constraint');
+    return { suffix: '', contentsOnly: true, ...value };
+  }
   function validate(state, key, value) {
     const sample = KINDS[state.kind].props[key], invalid = () => fail(`in set_${key}: Property "${key}" failed validation: ${String(typeof value === 'object' ? JSON.stringify(value) : value)}`);
     if (value === undefined || typeof value === 'symbol') invalid();
@@ -289,6 +318,11 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
     if (NULLABLE_NUMBERS.includes(key)) return value === null || Number.isFinite(value) ? value : invalid();
     if (['lineHeight', 'letterSpacing'].includes(key)) measure(key, value);
     if (key === 'opacity' && !(value >= 0 && value <= 1)) invalid();
+    if (['cornerSmoothing', 'innerRadius'].includes(key) && !(value >= 0 && value <= 1)) invalid();
+    if (key === 'pointCount' && !(Number.isInteger(value) && value >= 3)) invalid();
+    if (key === 'arcData' && !(value && same(Object.keys(value).sort(), words('endingAngle innerRadius startingAngle')) && Object.values(value).every(Number.isFinite))) invalid();
+    if (key === 'exportSettings') return Array.isArray(value) ? value.map(exportSetting) : invalid();
+    if (key === 'vectorPaths') { if (!Array.isArray(value)) invalid(); points(value); return value; }
     if (key === 'fontName') return variation(value);
     if (sample === undefined || sample === null) return typeof value === 'object' ? value : invalid();
     if (value === null || Array.isArray(sample) !== Array.isArray(value) || typeof value !== typeof sample || typeof value === 'number' && !Number.isFinite(value)) invalid();
@@ -303,6 +337,8 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
     }
     if (key === 'layoutPositioning' && value === 'ABSOLUTE' && !flowParent(state)) fail('in set_layoutPositioning: ABSOLUTE requires an auto-layout parent');
     if (key === 'counterAxisSpacing' && value !== null && state.props.layoutWrap !== 'WRAP') fail('in set_counterAxisSpacing: the frame does not wrap');
+    if (key === 'counterAxisAlignContent' && state.props.layoutWrap !== 'WRAP') fail('in set_counterAxisAlignContent: the frame does not wrap');
+    if (key === 'name' && state.kind === 'VARIABLE' && byKind('VARIABLE').some(item => item !== state && item.props.variableCollectionId === state.props.variableCollectionId && item.props.name === value)) fail('in set_name: duplicate variable name');
     if (key === 'componentPropertyReferences' && value) {
       const component = ancestor(state, up => up.kind === 'COMPONENT') || fail('in set_componentPropertyReferences: the node is not a component sublayer');
       for (const [field, name] of Object.entries(value)) {
@@ -320,6 +356,11 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
     if (key.startsWith('layoutSizing') && value === 'FILL') { // From memory: a parent cannot hug a child that fills it.
       const parent = live(state.parent);
       for (const [name, mode] of axes(parent)) if (name === key) { parent.props[mode] = 'FIXED'; sizing(parent, mode); }
+    }
+    // The size follows the paths. shortcut: from the control points of curves too, and resize() leaves the paths as they are; model both when a test needs them.
+    if (key === 'vectorPaths' && points(value).length) {
+      const [width, height] = [0, 1].map(axis => { const at = points(value).map(point => point[axis]); return Math.max(...at) - Math.min(...at); });
+      Object.assign(props, { width, height }); moved();
     }
     const turned = key === 'layoutMode' && value !== props.layoutMode;
     props[key] = value;
@@ -430,9 +471,44 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
   function mirror(instance, main) {
     for (const child of [...instance.children]) drop(live(child));
     instance.main = main.id;
-    const { x, y, name, componentPropertyReferences, componentPropertyDefinitions, variantProperties, ...shared } = copy(main.props);
+    const { x, y, name, description, componentPropertyReferences, componentPropertyDefinitions, variantProperties, ...shared } = copy(main.props);
     Object.assign(instance.props, shared, { variantProperties: variantProperties || variant(main) });
     for (const child of main.children) duplicate(live(child), instance, id => `I${bare(instance.id)};${bare(id)}`);
+  }
+  /** The property values of a new instance. */
+  function initial(component) {
+    const variants = variant(component) || {};
+    return Object.fromEntries(Object.entries(definitions(component)).map(([name, { type, defaultValue }]) => [name, { type, value: type === 'VARIANT' ? variants[name] : defaultValue, boundVariables: {} }]));
+  }
+  const renamed = (object, from, to) => Object.fromEntries(Object.entries(object || {}).flatMap(([key, value]) => key !== from ? [[key, value]] : to === null ? [] : [[to, value]]));
+  /** Gives a property of a component another key, or removes it when `to` is null: in the definitions, the layers that use it and the instances. */
+  function rekey(component, from, to) {
+    if (component.definitions) component.definitions = renamed(component.definitions, from, to);
+    const layers = owned => { for (const item of descendants(owned)) for (const [field, name] of Object.entries(item.props.componentPropertyReferences || {})) if (name === from) item.props.componentPropertyReferences = to === null ? renamed(item.props.componentPropertyReferences, field, null) : { ...item.props.componentPropertyReferences, [field]: to }; };
+    layers(component);
+    for (const item of byKind('INSTANCE')) if (items.has(item.main) && owner(live(item.main)) === component) { item.props.componentProperties = renamed(item.props.componentProperties, from, to); layers(item); }
+  }
+  const propertyOf = (state, name, call) => {
+    if (owner(state) !== state) fail(`in ${call}: Can only be called on a component set or non-variant component`);
+    return definitions(state)[name] || fail(`in ${call}: Could not find a component property with name: '${name}'`);
+  };
+  function typed(type, value, call) {
+    if (typeof value !== (type === 'BOOLEAN' ? 'boolean' : 'string')) fail(`in ${call}: wrong default value for ${type}`);
+    if (type === 'INSTANCE_SWAP' && (items.get(value) || {}).kind !== 'COMPONENT') fail(`in ${call}: INSTANCE_SWAP expects a component id`);
+  }
+  /** Turns an instance that is in no other one into a frame, whose layers get IDs of their own. Gives old ID → new ID. From memory: whether live Figma keeps the ID of the instance is open. */
+  function loosen(state) {
+    const parent = live(state.parent), at = parent.children.indexOf(state.id), ids = new Map();
+    const frame = duplicate(state, parent, id => {
+      const cut = id.lastIndexOf(';'), from = cut > 0 && [id.slice(1, cut), id.slice(0, cut)].find(key => ids.has(key)); // A layer of a nested instance stays one.
+      ids.set(id, from && from !== state.id ? `I${bare(ids.get(from))};${id.slice(cut + 1)}` : nextId());
+      return ids.get(id);
+    });
+    parent.children.splice(at, 0, parent.children.pop());
+    drop(state);
+    frame.kind = 'FRAME'; delete frame.main;
+    frame.props = Object.fromEntries(Object.entries(frame.props).filter(([key]) => key in KINDS.FRAME.props));
+    return ids;
   }
   function wrap(nodes, parentHandle, index, name, props) {
     if (!Array.isArray(nodes) || !nodes.length) fail('Expected a non-empty list of nodes');
@@ -462,6 +538,7 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
     selection: state => state.selection.filter(id => items.has(id)).map(handle),
     absoluteBoundingBox: state => copy(box(state)),
     absoluteRenderBounds: state => state.props.visible ? copy(box(state)) : null, // Shadows, strokes and content outside a frame are not added.
+    defaultVariant: state => handle([...state.children].sort((a, b) => live(a).props.y - live(b).props.y || live(a).props.x - live(b).props.x)[0]),
     variantProperties: state => state.props.variantProperties === undefined ? variant(state) : copy(state.props.variantProperties),
     componentPropertyDefinitions: state => owner(state) === state ? definitions(state) : fail('in get_componentPropertyDefinitions: Can only get component property definitions of a component set or non-variant component'),
     mainComponent: state => dynamicPage ? fail('in get_mainComponent: Cannot call with documentAccess: dynamic-page. Use node.getMainComponentAsync instead.') : mainOf(state),
@@ -540,8 +617,7 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
       const instance = add('INSTANCE', { name: owner(state).props.name });
       place(instance, live(current));
       mirror(instance, state);
-      const variants = variant(state) || {};
-      for (const [name, { type, defaultValue }] of Object.entries(definitions(state))) instance.props.componentProperties[name] = { type, value: type === 'VARIANT' ? variants[name] : defaultValue, boundVariables: {} };
+      instance.props.componentProperties = initial(state);
       return handle(instance.id);
     },
     setProperties(state, values) {
@@ -566,11 +642,47 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
         }
       }
     },
+    // shortcut: a swap drops every override and property value, Figma keeps those it can match.
+    swapComponent(state, component) {
+      const next = stateOf(component, 'COMPONENT');
+      if (ancestor(state, up => up === next || [next, ...descendants(next)].some(item => item.main === up.id))) fail('in swapComponent: a component cannot contain an instance of itself');
+      mirror(state, next);
+      state.props.componentProperties = initial(next);
+    },
+    detachInstance(state) {
+      for (let host; (host = inInstance(state)); ) { // Figma detaches the instances around it as well, the outer ones first.
+        while (inInstance(host)) host = inInstance(host);
+        state = live(loosen(host).get(state.id));
+      }
+      return handle(loosen(state).get(state.id));
+    },
+    editComponentProperty(state, name, edit) {
+      const { type } = propertyOf(state, name, 'editComponentProperty'), { name: next, defaultValue } = edit;
+      if (type === 'VARIANT') {
+        if (defaultValue !== undefined) fail('in editComponentProperty: defaultValue is not supported for VARIANT properties');
+        if (next !== name && definitions(state)[next]) fail('in editComponentProperty: duplicate property name');
+        for (const child of state.children.map(live)) child.props.name = Object.entries(renamed(variant(child), name, next)).map(pair => pair.join('=')).join(', ');
+        for (const item of byKind('INSTANCE')) if (state.children.includes(item.main)) item.props.variantProperties = variant(live(item.main));
+        rekey(state, name, next);
+        return next;
+      }
+      if (defaultValue !== undefined) {
+        typed(type, defaultValue, 'editComponentProperty');
+        state.definitions = { ...state.definitions, [name]: { ...state.definitions[name], defaultValue } };
+        for (const item of descendants(state)) for (const [field, key] of Object.entries(item.props.componentPropertyReferences || {})) if (key === name) { if (field === 'mainComponent') mirror(item, live(defaultValue)); else item.props[field] = defaultValue; }
+      }
+      const key = next === undefined ? name : next + name.slice(name.lastIndexOf('#'));
+      if (key !== name) rekey(state, name, key);
+      return key;
+    },
+    deleteComponentProperty(state, name) {
+      if (propertyOf(state, name, 'deleteComponentProperty').type === 'VARIANT') fail('in deleteComponentProperty: VARIANT properties cannot be deleted');
+      rekey(state, name, null);
+    },
     addComponentProperty(state, name, type, defaultValue) {
       if (owner(state) !== state) fail('in addComponentProperty: Can only add a component property to a component set or non-variant component');
       if (!Object.values(REFERENCES).includes(type)) fail(`fake-figma: component property type ${type} is not modelled`);
-      if (typeof defaultValue !== (type === 'BOOLEAN' ? 'boolean' : 'string')) fail(`in addComponentProperty: wrong default value for ${type}`);
-      if (type === 'INSTANCE_SWAP' && (items.get(defaultValue) || {}).kind !== 'COMPONENT') fail('in addComponentProperty: INSTANCE_SWAP expects a component id');
+      typed(type, defaultValue, 'addComponentProperty');
       const key = nextId(name + '#', ':0');
       state.definitions = { ...state.definitions, [key]: { type, defaultValue } };
       for (const item of byKind('INSTANCE')) if (items.has(item.main) && owner(live(item.main)) === state) item.props.componentProperties[key] = { type, value: defaultValue, boundVariables: {} };
@@ -586,6 +698,18 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
       } else if (type === 'COLOR') value = rgb({ a: 1, ...(value && typeof value === 'object' ? value : fail(`in setValueForMode: Expected RGBA, received ${typeof value}`)) }, 'rgba');
       else if (typeof value !== { FLOAT: 'number', STRING: 'string', BOOLEAN: 'boolean' }[type]) fail(`in setValueForMode: Expected ${type}, received ${typeof value}`);
       state.props.valuesByMode[modeId] = copy(value);
+    },
+    setVariableCodeSyntax(state, platform, value) {
+      if (!PLATFORMS.includes(platform) || typeof value !== 'string') fail('in setVariableCodeSyntax: Expected WEB, ANDROID or iOS, and a string');
+      state.props.codeSyntax[platform] = value;
+    },
+    removeVariableCodeSyntax(state, platform) { if (!(platform in state.props.codeSyntax)) fail('in removeVariableCodeSyntax: no code syntax for ' + platform); delete state.props.codeSyntax[platform]; },
+    addMode(state, name) {
+      if (state.props.modes.length >= modeLimit) fail(`in addMode: Limited to ${modeLimit} modes only`); // The words are those of the typings.
+      const modeId = nextId();
+      state.props.modes.push({ modeId, name });
+      for (const id of getters.variableIds(state)) { const values = live(id).props.valuesByMode; if (state.props.defaultModeId in values) values[modeId] = copy(values[state.props.defaultModeId]); }
+      return modeId;
     },
     renameMode(state, modeId, name) { (state.props.modes.find(mode => mode.modeId === modeId) || fail('in renameMode: Mode not found')).name = name; }
   };
@@ -631,7 +755,7 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
     async getStyleByIdAsync(id) { return items.has(id) && KINDS[live(id).kind].family === 'style' ? handle(id) : null; },
     async setCurrentPageAsync(page) { current = stateOf(page, 'PAGE').id; loadedPages.add(current); emit('currentpagechange'); },
     createFrame: create('FRAME'), createRectangle: create('RECTANGLE'), createEllipse: create('ELLIPSE'), createText: create('TEXT'),
-    createComponent: create('COMPONENT'), createLine: create('LINE'), createVector: create('VECTOR'), createSection: create('SECTION'),
+    createComponent: create('COMPONENT'), createLine: create('LINE'), createVector: create('VECTOR'), createSection: create('SECTION'), createPolygon: create('POLYGON'), createStar: create('STAR'),
     createPage() {
       if (live('0:0').children.length >= 3) fail('The Starter plan only comes with 3 pages. Upgrade to Professional for unlimited pages.');
       return handle(place(add('PAGE'), live('0:0')).id);
@@ -805,6 +929,7 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
  * and the children of a page that was not loaded.
  * options.undo: what figma.triggerUndo() does. 'works' (default) is what live Figma does; 'nothing' changes nothing; 'partial'
  * removes what the newest step created, puts plugin data back and leaves what it changed and deleted as it is.
+ * options.modes (default 1): how many modes the plan allows in one collection, on a free account one.
  * fake.person(action, { merged, pending }) does something by hand, fake.personUndo() and fake.personRedo() are the person's Ctrl+Z and its Redo.
  * fake.document() gives the whole document as data, to compare before and after.
  */

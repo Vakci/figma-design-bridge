@@ -8,7 +8,7 @@ import { examples } from './operations.mjs';
 test('every mutating operation returns only its short result', async () => {
   const { plugin, made } = await examples();
   const source = readFileSync(new URL('../plugin/code.js', import.meta.url), 'utf8');
-  const reads = plugin.evaluate('[...READ_OPS]'), known = [...source.matchAll(/case '([a-z]+(?:\.[a-zA-Z]+)?)'/g)].map(match => match[1]).filter(op => !reads.includes(op));
+  const reads = plugin.evaluate('[...READ_OPS]'), known = [...source.matchAll(/case '([a-z]+(?:\.[a-zA-Z]+)*)'/g)].map(match => match[1]).filter(op => !reads.includes(op));
   assert.deepEqual([...new Set(made.map(([command]) => command.op))].sort(), known.sort(), 'every operation has an example');
   for (const [command, expected] of made) {
     const { ok, error, data } = await plugin.run(command);
@@ -21,11 +21,11 @@ test('every mutating operation returns only its short result', async () => {
 
 test('"return": "node" gives the compact node instead', async () => {
   const { plugin, made } = await examples();
-  const others = ['style.upsert', 'collection.upsert', 'variable.upsert'];
+  const others = ['style.upsert', 'collection.upsert', 'variable.upsert', 'collection.mode', 'style.delete', 'variable.delete', 'collection.delete'];
   for (const [command] of made) {
     const { ok, error, data } = await plugin.run({ ...command, return: 'node' });
     assert.equal(ok, true, `${command.op}: ${error}`);
-    if (others.includes(command.op)) { assert.deepEqual(Object.keys(data), ['id'], command.op + ' has no node to return'); continue; }
+    if (others.includes(command.op)) { assert.ok(data.id && !('type' in data), command.op + ' has no node to return'); continue; }
     for (const node of [data].flat()) {
       assert.ok(node.id && node.type && node.name, command.op);
       assert.ok(!('visible' in node) && !('absoluteBoundingBox' in node), command.op + ' is compact');

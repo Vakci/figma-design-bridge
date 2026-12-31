@@ -1,0 +1,32 @@
+{"op":"batch","commands":[
+  {"op":"page.create","name":"Design Bridge smoke","ref":"page"},
+  {"op":"page.update","nodeId":"$page","name":"Design Bridge smoke test"},
+  {"op":"collection.upsert","name":"Design Bridge smoke","modeName":"Default","ref":"tokens"},
+  {"op":"collection.upsert","id":"$tokens","name":"Design Bridge smoke tokens"},
+  {"op":"collection.mode","collectionId":"$tokens","modeId":"Default","name":"Light"},
+  {"op":"variable.upsert","collectionId":"$tokens","name":"Color/Ink","type":"COLOR","values":{"Light":"#172622"},"description":"Text and icons","codeSyntax":{"WEB":"var(--ink)","ANDROID":"ink","iOS":"ink"},"ref":"ink"},
+  {"op":"variable.upsert","id":"$ink","name":"Color/Text","codeSyntax":{"ANDROID":null}},
+  {"op":"variable.upsert","collectionId":"$tokens","name":"Radius/16","type":"FLOAT","value":16,"ref":"radius"},
+  {"op":"style.upsert","kind":"PAINT","name":"Design Bridge smoke/Ink","ref":"inkStyle","props":{"paints":["#172622"]}},
+  {"op":"style.upsert","id":"$inkStyle","name":"Design Bridge smoke/Text","props":{"description":"Text and icons"}},
+  {"op":"node.create","kind":"FRAME","ref":"shapes","props":{"name":"Shapes","layoutMode":"HORIZONTAL","layoutWrap":"WRAP","width":480,"primaryAxisSizingMode":"FIXED","counterAxisAlignContent":"SPACE_BETWEEN","itemSpacing":16,"padding":16,"cornerRadius":32,"cornerSmoothing":0.6,"overflowDirection":"VERTICAL","exportSettings":[{"format":"PNG","suffix":"@2x","constraint":{"type":"SCALE","value":2}},{"format":"SVG"}]},"children":[
+    {"kind":"POLYGON","ref":"polygon","props":{"pointCount":6}},
+    {"kind":"STAR","ref":"star","props":{"pointCount":8,"innerRadius":0.6}},
+    {"kind":"ELLIPSE","ref":"arc","props":{"arcData":{"startingAngle":0,"endingAngle":3.14,"innerRadius":0.5}}},
+    {"kind":"VECTOR","ref":"vector","props":{"vectorPaths":[{"windingRule":"NONZERO","data":"M 0 80 L 40 0 L 80 80 Z"},{"windingRule":"NONE","data":"M 0 100 C 20 90 60 110 80 100"}],"strokes":["#172622"],"strokeWeight":4,"strokeMiterLimit":2}}
+  ]},
+  {"op":"node.create","kind":"COMPONENT","ref":"small","props":{"name":"Size=Small","width":80,"height":40,"fills":["#C3EF72"]},"children":[{"kind":"TEXT","ref":"label","props":{"characters":"Small"}}]},
+  {"op":"node.create","kind":"COMPONENT","ref":"large","props":{"name":"Size=Large","width":160,"height":80,"x":100,"fills":["#C3EF72"]}},
+  {"op":"component.variants","componentIds":["$small","$large"],"ref":"set","props":{"name":"Smoke button","description":"Made by examples/smoke.json","y":600}},
+  {"op":"component.instance","componentId":"$set","ref":"usual","props":{"y":800}},
+  {"op":"component.instance","componentId":"$set","variant":{"Size":"Large"},"ref":"picked","props":{"x":100,"y":800}},
+  {"op":"component.property","nodeId":"$set","name":"Label","type":"TEXT","defaultValue":"Go"},
+  {"op":"component.property.update","nodeId":"$set","propertyName":"Label","name":"Caption","defaultValue":"Send"},
+  {"op":"component.property.delete","nodeId":"$set","propertyName":"Caption","confirm":true},
+  {"op":"instance.swap","nodeId":"$usual","componentId":"$large"},
+  {"op":"instance.detach","nodeId":"$picked","ref":"frame"},
+  {"op":"node.update","nodeId":"$frame","props":{"name":"Detached"}},
+  {"op":"variable.delete","variableId":"$radius","confirm":true},
+  {"op":"style.delete","styleId":"$inkStyle","confirm":true},
+  {"op":"collection.delete","collectionId":"$tokens","confirm":true}
+]}

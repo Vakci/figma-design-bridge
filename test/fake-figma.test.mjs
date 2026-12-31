@@ -278,8 +278,8 @@ test('loadFontAsync rejects a missing font and text needs a loaded one', async (
 
 test('members outside the model and invalid values fail loudly', () => {
   const { figma } = createFake(), frame = figma.createFrame(), [paint] = frame.fills;
-  assert.throws(() => frame.vectorPaths, /not modelled/);
-  assert.throws(() => 'vectorPaths' in frame, /not modelled/);
+  assert.throws(() => frame.vectorNetwork, /not modelled/);
+  assert.throws(() => 'vectorNetwork' in frame, /not modelled/);
   assert.throws(() => figma.closePlugin, /not modelled/);
   assert.throws(() => assert.deepEqual(frame, figma.createFrame()), /compare ids/);
   assert.equal('characters' in frame, false);

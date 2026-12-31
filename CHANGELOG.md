@@ -20,6 +20,12 @@
 - `export` writes PNG, JPG, SVG or PDF by the file extension, with `--scale` or `--max`. `preview` saves a PNG of at most 1568 px. `image` and the `image.get` operation return the original of an image fill. `handoff` takes `--assets` and `--max-nodes`.
 - `colors` lists the colours of a node with their uses, variables, styles and how many uses are unbound. `palette` gives the main colours of a PNG, JPEG, GIF or node and, with `--points`, the exact colour at a place.
 - One image and all images of one answer may hold 5,000,000 bytes (1,500,000 per image before). Only the latest answer over 1 MB stays available to `result`.
+- New node kinds `POLYGON` and `STAR`, and new properties `vectorPaths`, `cornerSmoothing`, `arcData`, `pointCount`, `innerRadius`, `strokeMiterLimit`, `overflowDirection`, `counterAxisAlignContent`, `exportSettings` and, on components, `description`. `vectorPaths` is read only with `--fields`; `--raw` and `handoff` name the others when they are set.
+- `component.instance` takes a component set, with `variant` to pick by property values. New: `instance.swap`, `instance.detach`, `component.property.update` and `component.property.delete`.
+- `style.upsert`, `variable.upsert` and `collection.upsert` take an `id` and then change only what they are given, the name included. `variable.upsert` also takes `description`, `codeSyntax` and `values` per mode, and `variables` returns the first two when they are set.
+- New: `style.delete`, `variable.delete` and `collection.delete`, each with `confirm: true`, and `page.update` for the name of a page.
+- `collection.mode` adds or renames a mode. More than one mode needs a paid Figma plan; that part is tested only on the fake and **not verified on a paid plan**. On a free account Figma's refusal is passed on as it is.
+- `examples/smoke.json` runs each new kind, property and operation once, on a page of its own.
 - Fixed: writing below a page that was not opened, applying a text style whose font was not loaded, and setting the width of a line.
 - A property that Figma fails to read is named in the node's `warnings`.
 - The agent skill lives in `skill/`.

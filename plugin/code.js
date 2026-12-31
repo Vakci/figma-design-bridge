@@ -1,5 +1,5 @@
 /* Figma sandbox: intentionally plain JavaScript, no build step or arbitrary code execution. */
-const NODE_PROPS = new Set(('name x y width height rotation visible locked opacity blendMode fills strokes strokeWeight strokeAlign strokeCap strokeJoin dashPattern cornerRadius topLeftRadius topRightRadius bottomLeftRadius bottomRightRadius effects clipsContent layoutMode primaryAxisSizingMode counterAxisSizingMode primaryAxisAlignItems counterAxisAlignItems paddingTop paddingRight paddingBottom paddingLeft itemSpacing counterAxisSpacing layoutWrap layoutAlign layoutGrow layoutPositioning layoutSizingHorizontal layoutSizingVertical minWidth maxWidth minHeight maxHeight constraints characters fontName fontSize textAlignHorizontal textAlignVertical textAutoResize lineHeight letterSpacing paragraphSpacing paragraphIndent textCase textDecoration textStyleId fillStyleId strokeStyleId effectStyleId layoutGrids gridStyleId isMask maskType strokesIncludedInLayout itemReverseZIndex strokeTopWeight strokeRightWeight strokeBottomWeight strokeLeftWeight textTruncation maxLines hyperlink constrainProportions').split(' '));
+const NODE_PROPS = new Set(('name x y width height rotation visible locked opacity blendMode fills strokes strokeWeight strokeAlign strokeCap strokeJoin dashPattern cornerRadius topLeftRadius topRightRadius bottomLeftRadius bottomRightRadius effects clipsContent layoutMode primaryAxisSizingMode counterAxisSizingMode primaryAxisAlignItems counterAxisAlignItems paddingTop paddingRight paddingBottom paddingLeft itemSpacing counterAxisSpacing layoutWrap layoutAlign layoutGrow layoutPositioning layoutSizingHorizontal layoutSizingVertical minWidth maxWidth minHeight maxHeight constraints characters fontName fontSize textAlignHorizontal textAlignVertical textAutoResize lineHeight letterSpacing paragraphSpacing paragraphIndent textCase textDecoration textStyleId fillStyleId strokeStyleId effectStyleId layoutGrids gridStyleId isMask maskType strokesIncludedInLayout itemReverseZIndex strokeTopWeight strokeRightWeight strokeBottomWeight strokeLeftWeight textTruncation maxLines hyperlink constrainProportions cornerSmoothing strokeMiterLimit overflowDirection counterAxisAlignContent exportSettings description pointCount innerRadius arcData vectorPaths').split(' '));
 const RANGE_PROPS = new Set('fontName fontSize fills textStyleId fillStyleId lineHeight letterSpacing textCase textDecoration hyperlink'.split(' '));
 const COMBINE = { 'node.group': 'group', 'node.flatten': 'flatten', UNION: 'union', SUBTRACT: 'subtract', INTERSECT: 'intersect', EXCLUDE: 'exclude' };
 const FONT_PROPS = 'fontName fontSize lineHeight letterSpacing paragraphSpacing paragraphIndent textCase textDecoration'.split(' ');
@@ -11,13 +11,18 @@ const STYLE_PROPS = {
 };
 const STYLE_LABELS = { PAINT: 'Paint', TEXT: 'Text', EFFECT: 'Effect', GRID: 'Grid' };
 const MAX_BYTES = 5000000; // Of one image, and of all `data` in one answer: as base64 it has to fit the 8 MiB body of a request.
-const FACTORIES = { FRAME: 'createFrame', RECTANGLE: 'createRectangle', ELLIPSE: 'createEllipse', TEXT: 'createText', COMPONENT: 'createComponent', LINE: 'createLine', VECTOR: 'createVector', SECTION: 'createSection' };
+const FACTORIES = { FRAME: 'createFrame', RECTANGLE: 'createRectangle', ELLIPSE: 'createEllipse', TEXT: 'createText', COMPONENT: 'createComponent', LINE: 'createLine', VECTOR: 'createVector', SECTION: 'createSection', POLYGON: 'createPolygon', STAR: 'createStar' };
 const READ_OPS = new Set(['context', 'document', 'selection', 'get', 'tree', 'find', 'colors', 'palette', 'styles', 'variables', 'fonts', 'export', 'image.get', 'handoff']);
 const ATOMIC_DEFAULT = false; // Whether a failed batch is taken back when the command does not say. A check in live Figma decides it.
 // What an atomic batch reads before it starts, to compare after an undo.
 const RECORD_LIMIT = 2000; // Nodes; an object with more below it than that is reported as unchecked.
 const LEAVES_NODES = new Set(['node.clone', 'component.instance', 'selection.set', 'page.set']); // Mutating, but the nodes they name stay as they are.
 const NOT_BELOW = new Set('name visible locked opacity blendMode fills strokes effects fillStyleId strokeStyleId effectStyleId'.split(' ')); // Props that change nothing below the node.
+// Mutating operations on something else than a layer: the kind of object, and the field with its ID.
+const BY_ID = {
+  'style.upsert': ['style', 'id'], 'style.delete': ['style', 'styleId'], 'variable.upsert': ['variable', 'id'], 'variable.delete': ['variable', 'variableId'],
+  'collection.upsert': ['collection', 'id'], 'collection.mode': ['collection', 'collectionId'], 'collection.delete': ['collection', 'collectionId'], 'page.update': ['page', 'nodeId']
+};
 const HELD_BY_CHILDREN = ['GROUP', 'BOOLEAN_OPERATION', 'COMPONENT_SET']; // Follow their children, and go with the last one.
 NODE_PROPS.add('componentPropertyReferences');
 NODE_PROPS.add('isExposedInstance');
@@ -35,8 +40,11 @@ const DEFAULTS = {
   layoutAlign: 'INHERIT', layoutGrow: 0, layoutPositioning: 'AUTO', layoutSizingHorizontal: { '*': 'FIXED', TEXT: 'HUG' }, layoutSizingVertical: { '*': 'FIXED', TEXT: 'HUG' },
   textAlignHorizontal: 'LEFT', textAlignVertical: 'TOP', textAutoResize: 'WIDTH_AND_HEIGHT', textTruncation: 'DISABLED', maxLines: null, hyperlink: null,
   lineHeight: { unit: 'AUTO' }, letterSpacing: { unit: 'PERCENT', value: 0 }, paragraphSpacing: 0, paragraphIndent: 0, textCase: 'ORIGINAL', textDecoration: 'NONE',
-  componentPropertyReferences: { '*': null, COMPONENT: {} }, isExposedInstance: false, description: ''
+  componentPropertyReferences: { '*': null, COMPONENT: {} }, isExposedInstance: false, description: '',
+  cornerSmoothing: 0, strokeMiterLimit: 4, overflowDirection: 'NONE', counterAxisAlignContent: 'AUTO', exportSettings: [], arcData: { startingAngle: 0, endingAngle: 6.2831854820251465, innerRadius: 0 }
 };
+// A raw read and a handoff list every property, but these only when they are set: hardly any node uses them.
+const RARE = ['cornerSmoothing', 'strokeMiterLimit', 'overflowDirection', 'counterAxisAlignContent', 'exportSettings', 'description', 'arcData'];
 const PAINT_DEFAULTS = { visible: true, opacity: 1, blendMode: 'NORMAL' };
 // A part is left out when it equals its whole, whatever the whole is.
 const WHOLE = { strokeTopWeight: 'strokeWeight', strokeRightWeight: 'strokeWeight', strokeBottomWeight: 'strokeWeight', strokeLeftWeight: 'strokeWeight', topLeftRadius: 'cornerRadius', topRightRadius: 'cornerRadius', bottomLeftRadius: 'cornerRadius', bottomRightRadius: 'cornerRadius' };
@@ -65,16 +73,25 @@ const OPERATIONS = {
   'svg.create': Object.assign({ svg: 'text' }, MADE),
   'text.range': { nodeId: 'id', ranges: 'ranges' },
   'component.fromNode': { nodeId: 'id', ref: 'ref' },
-  'component.instance': Object.assign({ componentId: 'id' }, MADE),
+  'component.instance': Object.assign({ componentId: 'id', variant: 'variant' }, MADE),
   'component.variants': Object.assign({ componentIds: 2 }, MADE),
   'component.property': { nodeId: 'id', name: 'text', type: 'text' },
+  'component.property.update': { nodeId: 'id', propertyName: 'text', name: 'name|defaultValue' },
+  'component.property.delete': { nodeId: 'id', propertyName: 'text', confirm: [true] },
   'instance.properties': { nodeId: 'id', properties: 'object' },
-  'style.upsert': { kind: Object.keys(STYLE_PROPS), name: 'text', props: 'props', ref: 'ref' },
-  'collection.upsert': { name: 'text', ref: 'ref' },
-  'variable.upsert': { collectionId: 'id', name: 'text', type: ['COLOR', 'FLOAT', 'STRING', 'BOOLEAN'], value: 'variable', ref: 'ref' },
+  'instance.swap': { nodeId: 'id', componentId: 'id', variant: 'variant' },
+  'instance.detach': { nodeId: 'id', ref: 'ref' },
+  'style.upsert': { id: 'existing', kind: Object.keys(STYLE_PROPS), name: 'text', props: 'props', ref: 'ref' },
+  'style.delete': { styleId: 'id', confirm: [true] },
+  'collection.upsert': { id: 'existing', name: 'text', ref: 'ref' },
+  'collection.mode': { collectionId: 'id', name: 'text', modeId: 'text?' },
+  'collection.delete': { collectionId: 'id', confirm: [true] },
+  'variable.upsert': { id: 'existing', collectionId: 'id', name: 'text', type: ['COLOR', 'FLOAT', 'STRING', 'BOOLEAN'], values: 'values', value: 'variable', description: 'string?', codeSyntax: 'codeSyntax', ref: 'ref' },
+  'variable.delete': { variableId: 'id', confirm: [true] },
   'variable.bind': { nodeId: 'id', field: 'text', variableId: 'id|null' },
-  'page.create': { name: 'text', ref: 'ref' }, 'page.set': { nodeId: 'id' }, 'selection.set': { nodeIds: 0 }
+  'page.create': { name: 'text', ref: 'ref' }, 'page.update': { nodeId: 'id', name: 'text' }, 'page.set': { nodeId: 'id' }, 'selection.set': { nodeIds: 0 }
 };
+const PLATFORMS = ['WEB', 'ANDROID', 'iOS']; // Of a variable's codeSyntax.
 function assert(condition, message) { if (!condition) throw new Error(message); }
 function isObject(value) { return !!value && typeof value === 'object' && !Array.isArray(value); }
 function required(value, label, maxLength) { assert(typeof value === 'string' && value.length > 0 && value.length <= (maxLength || 1000), label + ' must be a nonempty string'); return value; }
@@ -111,6 +128,68 @@ async function variableOf(value, context) {
   const variable = await figma.variables.getVariableByIdAsync(id(value, context));
   assert(variable, 'Variable not found: ' + value);
   return variable;
+}
+async function styleOf(value, context) {
+  const style = await figma.getStyleByIdAsync(id(value, context));
+  assert(style, 'Style not found: ' + value);
+  return style;
+}
+async function collectionOf(value, context) {
+  const collection = await figma.variables.getVariableCollectionByIdAsync(id(value, context));
+  assert(collection, 'Collection not found');
+  return collection;
+}
+/** A mode by its ID or, as a batch cannot know the ID of a mode it adds, by its name. */
+function modeOf({ modes }, value) {
+  const named = modes.filter(mode => mode.name === value), found = modes.find(mode => mode.modeId === value) || named[0];
+  assert(found, 'Mode not found: ' + clip(value, 40) + '; the collection has ' + clip(modes.map(mode => mode.name).join(', '), 200));
+  assert(found.modeId === value || named.length === 1, 'Ambiguous mode name: ' + clip(value, 40));
+  return found.modeId;
+}
+function refuseTaken(name, other) { if (other) throw new Error('The name ' + quoted(name, 80) + ' is already used by ' + other); }
+/** What an upsert works on: the object named by ID, which can take only a free name, or else the one of that name, if there is one. */
+function upserted(found, name, matches, ambiguous) {
+  if (found) { if (found.name !== name) refuseTaken(name, matches.length && matches[0].id); return found; }
+  assert(matches.length <= 1, ambiguous);
+  return matches[0];
+}
+/** The component that componentId stands for: itself, or the variant of a component set with these values, which are the default's where none is given. */
+async function componentOf({ componentId, variant }, context) {
+  const source = await node(componentId, context);
+  if (source.type !== 'COMPONENT_SET') {
+    assert(source.type === 'COMPONENT', 'Expected a COMPONENT');
+    assert(variant === undefined, 'variant needs the ID of a component set' + (variantSet(source) ? ', here ' + source.parent.id : ''));
+    return source;
+  }
+  await loadedNode(componentId, context);
+  const usual = source.defaultVariant;
+  if (variant === undefined) return usual;
+  const pick = wanted => source.children.find(child => Object.keys(wanted).every(key => child.variantProperties[key] === wanted[key]));
+  const found = pick(Object.assign({}, usual.variantProperties, variant)) || pick(variant);
+  if (found) return found;
+  const values = {}, listed = object => Object.keys(object).map(key => key + '=' + object[key]).join(', ');
+  for (const child of source.children) for (const key of Object.keys(child.variantProperties)) if (!(values[key] || (values[key] = [])).includes(child.variantProperties[key])) values[key].push(child.variantProperties[key]);
+  const fits = key => !(key in variant) || values[key].includes(variant[key]), names = Object.keys(values); // Where the mistake is comes first.
+  throw new Error('No variant of ' + quoted(source.name, 40) + ' has ' + clip(listed(variant), 100) + '; there is ' + clip(names.filter(key => !fits(key)).concat(names.filter(fits)).map(key => key + ': ' + values[key].join(', ')).join('; '), 240));
+}
+/** A component or component set and one of its properties: by key, or by the name before the # when only one has it, as a batch cannot know the key of a property it adds. */
+async function componentProperty({ nodeId, propertyName }, context) {
+  const component = await loadedNode(nodeId, context);
+  assert(['COMPONENT', 'COMPONENT_SET'].includes(component.type), 'Expected component or component set');
+  assert(!variantSet(component), 'A variant has no properties of its own; use its component set, ' + (component.parent || {}).id);
+  const definitions = component.componentPropertyDefinitions, names = Object.keys(definitions);
+  const named = names.includes(propertyName) ? [propertyName] : names.filter(key => key.replace(/#[^#]*$/, '') === propertyName);
+  assert(named.length === 1, (named.length ? 'More than one property ' : 'No property ') + quoted(propertyName, 80) + ' on ' + component.id + '; ' + (names.length ? 'it has ' + clip((named.length ? named : names).join(', '), 200) : 'it has none'));
+  return { component, key: named[0], type: definitions[named[0]].type };
+}
+/** A value of a variable as Figma takes it: a hex colour, { alias: id }, or the plain value. */
+async function variableValue(value, type, context) {
+  if (value && typeof value === 'object' && value.alias) {
+    const alias = await figma.variables.getVariableByIdAsync(id(value.alias, context));
+    assert(alias && alias.resolvedType === type, 'Alias must reference a variable of the same type');
+    return figma.variables.createVariableAlias(alias);
+  }
+  return type === 'COLOR' ? color(value) : value;
 }
 /** What a mutating operation returns: the id, or the compact node when the command says "return": "node". */
 async function answer(value, command) { return command.return === 'node' ? compact(await snapshot(value, 0, { remaining: 0 })) : { id: value.id }; }
@@ -177,11 +256,12 @@ async function nativePaints(values, context) {
   for (const value of values) result.push(await nativePaint(value, context));
   return result;
 }
-/** What a node says about itself, without waiting for Figma. */
-function ownProperties(value) {
+/** What a node says about itself, without waiting for Figma. `paths`: with vectorPaths, which can be long and which other reads therefore leave out. */
+function ownProperties(value, paths) {
   const result = { id: value.id, type: value.type, name: value.name };
   if (value.parent) result.parentId = value.parent.id;
   for (const key of [...NODE_PROPS, 'boundVariables', 'componentProperties', 'componentPropertyDefinitions', 'variantProperties', 'absoluteBoundingBox']) {
+    if (key === 'vectorPaths' && !paths) continue;
     if (key === 'componentPropertyDefinitions' && value.type === 'COMPONENT' && value.parent && value.parent.type === 'COMPONENT_SET') continue;
     if (key in value) {
       // A missing property reads as its default, so one that failed has to be named.
@@ -193,7 +273,7 @@ function ownProperties(value) {
   return result;
 }
 async function snapshot(value, depth, budget) {
-  const result = ownProperties(value);
+  const result = ownProperties(value, budget.paths);
   if (value.type === 'INSTANCE') {
     try {
       const main = await value.getMainComponentAsync();
@@ -213,6 +293,12 @@ async function snapshot(value, depth, budget) {
   }
   if (result.truncated || result.warnings) budget.partial = true;
   return JSON.parse(JSON.stringify(result, (_key, v) => typeof v === 'symbol' ? 'MIXED' : v));
+}
+/** A raw snapshot without the rare properties that are at their default. */
+function trimmed(raw) {
+  for (const key of RARE) if (same(raw[key], defaultOf(key, raw.type))) delete raw[key];
+  (raw.children || []).forEach(trimmed);
+  return raw;
 }
 const round = (value, scale) => Math.round(value * scale) / scale || 0; // never -0
 function rounded(value, scale) {
@@ -518,12 +604,19 @@ const digest = value => JSON.stringify(value, (_key, v) => {
   return sorted;
 });
 const place = value => value.parent ? value.parent.children.findIndex(item => item.id === value.id) : -1;
+/** The instances around a layer. Detaching it detaches them too. */
+function hostsOf(value) {
+  const hosts = [];
+  for (let up = value.parent; up; up = up.parent) if (up.type === 'INSTANCE') hosts.push(up);
+  return hosts;
+}
 // The kinds of objects a batch can change: how one is found again by ID, and what it holds itself.
 const OBJECTS = {
   node: {
     find: async nodeId => { const found = await figma.getNodeByIdAsync(nodeId); return found && !found.removed ? found : null; },
-    own: value => Object.assign(ownProperties(value), { place: place(value) })
+    own: value => Object.assign(ownProperties(value, true), { place: place(value) })
   },
+  page: { find: value => OBJECTS.node.find(value), own: page => ({ name: page.name }) }, // Not what is on it.
   style: { find: value => figma.getStyleByIdAsync(value), own: style => Object.assign(styleInfo(style), 'boundVariables' in style && { boundVariables: style.boundVariables }) },
   variable: { find: value => figma.variables.getVariableByIdAsync(value), own: variableInfo },
   collection: { find: value => figma.variables.getVariableCollectionByIdAsync(value), own: c => ({ name: c.name, modes: c.modes, defaultModeId: c.defaultModeId }) } // Not its variables: those the batch makes are checked themselves.
@@ -537,10 +630,16 @@ async function record(commands) {
   const add = (value, kind, deep) => {
     if (kind !== 'node' || !['PAGE', 'DOCUMENT'].includes(value.type)) before.set(value.id, { kind, deep: deep || !!(before.get(value.id) || {}).deep });
   };
-  const load = value => typeof value === 'string' && value[0] !== '$' ? loadedNode(value, { refs: {} }) : null;
+  const known = value => typeof value === 'string' && value[0] !== '$', load = value => known(value) ? loadedNode(value, { refs: {} }) : null;
   for (const command of commands.filter(c => !READ_OPS.has(c.op))) {
-    const { op, parentId } = command;
+    const { op, parentId } = command, [kind, field] = BY_ID[op] || [];
     try {
+      if (kind) {
+        const target = known(command[field]) ? await OBJECTS[kind].find(command[field]) : null;
+        if (target) add(target, kind);
+        if (op === 'collection.delete' && target) for (const variable of await figma.variables.getLocalVariablesAsync()) if (variable.variableCollectionId === target.id) add(variable, 'variable');
+        continue;
+      }
       const parent = await load(parentId); // A child can change how its parent is sized, also by a later operation that names only its $ref.
       if (parent) add(parent, 'node');
       const deep = op !== 'node.update' || !!parentId || Object.keys(Object(command.props)).some(key => !NOT_BELOW.has(key));
@@ -549,14 +648,16 @@ async function record(commands) {
         if (!target) continue;
         add(target, 'node', deep);
         for (let up = target.parent, held = true; up && held; up = up.parent) { add(up, 'node'); held = HELD_BY_CHILDREN.includes(up.type); }
+        if (op === 'instance.detach') for (const host of hostsOf(target)) add(host, 'node', true);
       }
     } catch (_) { /* The operation will fail on it too, or change() finds an object that nothing is known about. */ }
   }
+  const byName = commands.filter(c => c.id === undefined);
   const upserts = async (op, kind, list) => {
-    const names = commands.filter(c => c.op === op).map(c => c.name);
+    const names = byName.filter(c => c.op === op).map(c => c.name);
     try { if (names.length) for (const value of await list()) if (names.includes(value.name)) add(value, kind); } catch (_) { /* As above. */ }
   };
-  for (const kind of new Set(commands.filter(c => c.op === 'style.upsert').map(c => c.kind))) await upserts('style.upsert', 'style', () => stylesOf(kind));
+  for (const kind of new Set(byName.filter(c => c.op === 'style.upsert').map(c => c.kind))) await upserts('style.upsert', 'style', () => stylesOf(kind));
   await upserts('collection.upsert', 'collection', () => figma.variables.getLocalVariableCollectionsAsync());
   await upserts('variable.upsert', 'variable', () => figma.variables.getLocalVariablesAsync());
   for (const [objectId, entry] of before) Object.assign(entry, await observe(objectId, entry, budget));
@@ -573,7 +674,7 @@ async function observe(objectId, { kind, deep, made }, budget) {
       return { state: '', parents };
     }
     if (!deep) { const own = OBJECTS[kind].own(value); return { state: digest(own), partial: !!own.warnings }; }
-    const seen = { remaining: budget.remaining }, tree = await snapshot(value, Infinity, seen);
+    const seen = { remaining: budget.remaining, paths: true }, tree = await snapshot(value, Infinity, seen);
     budget.remaining = seen.remaining - 1;
     return { state: digest([place(value), tree]), partial: !!seen.partial };
   } catch (_) { return {}; }
@@ -697,18 +798,19 @@ async function properties(target, input, context) {
   for (const key of [...Object.keys(props), ...Object.keys(bound).filter(name => !FONT_BINDINGS.includes(name))]) assert(key in target, target.type + ' does not support ' + key);
   const textStyle = await loadTextStyle(props.textStyleId, context);
   if (props.textStyleId !== undefined) await write(() => target.setTextStyleIdAsync(styleId(props.textStyleId, context)));
-  // Writing a value ends its style link or variable binding, rewriting a text drops its mixed styling, and a row gap needs a wrapping frame.
+  // Writing a value ends its style link or variable binding, rewriting a text drops its mixed styling, and the rows need a wrapping frame.
   // So what is there already stays as it is, and a read can be written back.
   const links = target.boundVariables || {};
   for (const key of Object.keys(props)) {
     if (textStyle && FONT_PROPS.includes(key) ? holds(textStyle, key, props[key])
       : key === 'componentPropertyReferences' ? same(target[key] || {}, props[key] || {}) // A layer of an instance reads {}, which Figma takes only inside a component.
-      : (['characters', 'counterAxisSpacing'].includes(key) || !PAINT_PROPS.includes(key) && [key, ...partsOf(key)].some(name => links[name])) && holds(target, key, props[key])) delete props[key];
+      : (['characters', 'counterAxisSpacing', 'counterAxisAlignContent'].includes(key) || !PAINT_PROPS.includes(key) && [key, ...partsOf(key)].some(name => links[name])) && holds(target, key, props[key])) delete props[key];
   }
   if ('fontName' in target) {
     await loadFonts(target, props.fontName);
     if (props.fontName) await set('fontName', props.fontName);
   }
+  if (props.vectorPaths !== undefined) await set('vectorPaths', props.vectorPaths); // Before the size, which Figma takes from the paths.
   if (props.width !== undefined || props.height !== undefined) {
     const width = props.width === undefined ? target.width : props.width;
     const height = props.height === undefined ? target.height : props.height;
@@ -720,7 +822,7 @@ async function properties(target, input, context) {
   for (const key of first) if (props[key] !== undefined) await set(key, props[key]);
   const last = ['textAutoResize', 'primaryAxisSizingMode', 'counterAxisSizingMode', 'layoutSizingHorizontal', 'layoutSizingVertical'];
   for (const key of Object.keys(props)) {
-    if (['width', 'height', 'fontName', 'textStyleId'].concat(first, last).includes(key)) continue;
+    if (['width', 'height', 'fontName', 'textStyleId', 'vectorPaths'].concat(first, last).includes(key)) continue;
     if (['fillStyleId', 'strokeStyleId', 'effectStyleId', 'gridStyleId'].includes(key)) {
       await write(() => target['set' + key[0].toUpperCase() + key.slice(1) + 'Async'](styleId(props[key], context)));
     } else await set(key, PAINT_PROPS.includes(key) ? await nativePaints(props[key], context) : props[key]);
@@ -775,14 +877,14 @@ function compactVariable(variable) {
   return result;
 }
 function collectionInfo(c) { return { id: c.id, name: c.name, modes: c.modes, defaultModeId: c.defaultModeId, variableIds: c.variableIds }; }
-function variableInfo(v) { return { id: v.id, name: v.name, resolvedType: v.resolvedType, variableCollectionId: v.variableCollectionId, valuesByMode: v.valuesByMode, scopes: v.scopes }; }
+function variableInfo(v) { return Object.assign({ id: v.id, name: v.name, resolvedType: v.resolvedType, variableCollectionId: v.variableCollectionId, valuesByMode: v.valuesByMode, scopes: v.scopes }, v.description && { description: v.description }, Object.keys(v.codeSyntax).length && { codeSyntax: v.codeSyntax }); }
 async function handoff(root, context, maxNodes) {
   const pending = new Map(), visited = new Set(), components = [], warnings = [];
   let count = 0;
   async function capture(value, depth) {
     assert(depth <= 64 && ++count <= maxNodes, 'Handoff exceeds node/depth limit; export a smaller frame');
     visited.add(value.id);
-    const data = await snapshot(value, 0, { remaining: 0 });
+    const data = trimmed(await snapshot(value, 0, { remaining: 0 }));
     delete data.mainComponent; // The handoff package names it below.
     if (typeof value.getCSSAsync === 'function') {
       try { data.css = await value.getCSSAsync(); }
@@ -839,6 +941,12 @@ async function combine(command, context, factory) {
   await properties(result, command.props, context);
   return answer(remember(command.ref, result, context), command);
 }
+/** Deletes a style, a variable or a collection, and names it. `more`: what goes with it. */
+async function erase(target, context, more) {
+  const { id: targetId, name } = target;
+  await change([target].concat(more || []), context, () => target.remove());
+  return { id: targetId, name };
+}
 async function operation(command, context) {
   const brief = value => answer(value, command);
   switch (command.op) {
@@ -864,8 +972,8 @@ async function operation(command, context) {
         assert(Array.isArray(fields) && fields.length > 0, 'fields must be a nonempty array of property names');
         for (const field of fields) assert(FIELDS.has(field), 'Unknown field: ' + field);
       }
-      const raw = await snapshot(await loadedNode(command.nodeId, context), depth, { remaining: 500 });
-      return command.raw === true ? raw : compact(raw, fields);
+      const raw = await snapshot(await loadedNode(command.nodeId, context), depth, { remaining: 500, paths: !!fields && fields.includes('vectorPaths') });
+      return command.raw === true ? trimmed(raw) : compact(raw, fields);
     }
     case 'tree': {
       const depth = command.depth === undefined ? 3 : command.depth, maxNodes = command.maxNodes === undefined ? 300 : command.maxNodes;
@@ -949,8 +1057,7 @@ async function operation(command, context) {
       } catch (error) { clone.remove(); throw error; }
     }
     case 'component.instance': {
-      const component = await node(command.componentId, context);
-      assert(component.type === 'COMPONENT', 'Expected a COMPONENT');
+      const component = await componentOf(command, context);
       const instance = made(component.createInstance(), 'node', context);
       try {
         (command.parentId ? await parentNode(command.parentId, context) : figma.currentPage).appendChild(instance);
@@ -977,54 +1084,100 @@ async function operation(command, context) {
       const propertyName = await change(component, context, () => component.addComponentProperty(required(command.name, 'name'), command.type, command.defaultValue));
       return Object.assign(await brief(component), { propertyName });
     }
+    case 'component.property.update': {
+      const { component, key, type } = await componentProperty(command, context), { name, defaultValue } = command;
+      assert(defaultValue === undefined || !['VARIANT', 'SLOT'].includes(type), 'Figma cannot set the defaultValue of a ' + type + ' property');
+      const edit = Object.assign({}, name !== undefined && { name }, defaultValue !== undefined && { defaultValue });
+      const propertyName = await change(component, context, () => component.editComponentProperty(key, edit));
+      return Object.assign(await brief(component), { propertyName });
+    }
+    case 'component.property.delete': {
+      const { component, key, type } = await componentProperty(command, context);
+      assert(type !== 'VARIANT', 'Figma cannot delete a VARIANT property; it is in the names of the variants, so rename those');
+      await change(component, context, () => component.deleteComponentProperty(key));
+      return Object.assign(await brief(component), { propertyName: key });
+    }
     case 'instance.properties': {
       const instance = await node(command.nodeId, context);
       assert(instance.type === 'INSTANCE', 'Expected instance');
       await change(instance, context, () => instance.setProperties(command.properties)); return brief(instance);
     }
-    case 'style.upsert': {
-      required(command.name, 'name');
-      const matches = (await stylesOf(command.kind)).filter(s => s.name === command.name);
-      assert(matches.length <= 1, 'Ambiguous style name: ' + command.name);
-      const style = matches[0] || made(figma['create' + STYLE_LABELS[command.kind] + 'Style'](), 'style', context);
-      try {
-        await properties(style, Object.assign({}, command.props || {}, { name: command.name }), context);
-        remember(command.ref, style, context); return { id: style.id };
-      } catch (error) { if (!matches.length) style.remove(); throw error; }
+    case 'instance.swap': {
+      const instance = await loadedNode(command.nodeId, context);
+      assert(instance.type === 'INSTANCE', 'Expected instance');
+      const component = await componentOf(command, context);
+      await change(instance, context, () => instance.swapComponent(component)); return brief(instance);
     }
-    case 'collection.upsert': {
-      required(command.name, 'name');
-      // Starter-compatible default: use the collection's single existing mode.
-      const matches = (await figma.variables.getLocalVariableCollectionsAsync()).filter(c => c.name === command.name);
-      assert(matches.length <= 1, 'Ambiguous collection name');
-      const collection = matches[0] || made(figma.variables.createVariableCollection(command.name), 'collection', context);
+    case 'instance.detach': {
+      const instance = await loadedNode(command.nodeId, context);
+      assert(instance.type === 'INSTANCE', 'Expected instance');
+      return brief(remember(command.ref, made(await change([instance].concat(hostsOf(instance)), context, () => instance.detachInstance()), 'node', context), context));
+    }
+    case 'style.upsert': {
+      const found = command.id === undefined ? null : await styleOf(command.id, context), kind = found ? found.type : command.kind;
+      assert(command.kind === undefined || command.kind === kind, command.id + ' is a ' + kind + ' style');
+      const name = required(command.name !== undefined ? command.name : Object(command.props).name || found.name, 'name');
+      const existing = upserted(found, name, (await stylesOf(kind)).filter(s => s.name === name), 'Ambiguous style name: ' + name);
+      const style = existing || made(figma['create' + STYLE_LABELS[kind] + 'Style'](), 'style', context);
       try {
+        await properties(style, Object.assign({}, command.props || {}, { name }), context);
+        remember(command.ref, style, context); return { id: style.id };
+      } catch (error) { if (!existing) style.remove(); throw error; }
+    }
+    case 'style.delete': return erase(await styleOf(command.styleId, context), context);
+    case 'collection.upsert': {
+      const found = command.id === undefined ? null : await collectionOf(command.id, context);
+      const name = required(command.name === undefined ? found.name : command.name, 'name');
+      // Starter-compatible default: use the collection's single existing mode.
+      const existing = upserted(found, name, (await figma.variables.getLocalVariableCollectionsAsync()).filter(c => c.name === name), 'Ambiguous collection name');
+      const collection = existing || made(figma.variables.createVariableCollection(name), 'collection', context);
+      try {
+        if (collection.name !== name) await change(collection, context, () => { collection.name = name; });
         if (command.modeName) await change(collection, context, () => collection.renameMode(collection.defaultModeId, required(command.modeName, 'modeName')));
         remember(command.ref, collection, context); return { id: collection.id };
-      } catch (error) { if (!matches.length) collection.remove(); throw error; }
+      } catch (error) { if (!existing) collection.remove(); throw error; }
+    }
+    case 'collection.mode': {
+      const collection = await collectionOf(command.collectionId, context), { name } = command;
+      let modeId = command.modeId === undefined ? undefined : modeOf(collection, command.modeId);
+      refuseTaken(name, collection.modes.filter(mode => mode.name === name && mode.modeId !== modeId).map(mode => 'mode ' + mode.modeId)[0]);
+      if (modeId) await change(collection, context, () => collection.renameMode(modeId, name));
+      else modeId = await change(collection, context, () => collection.addMode(name)); // Past the plan's limit Figma refuses, in its own words.
+      return { id: collection.id, modeId };
+    }
+    case 'collection.delete': {
+      const collection = await collectionOf(command.collectionId, context), variables = (await figma.variables.getLocalVariablesAsync()).filter(v => v.variableCollectionId === collection.id);
+      return Object.assign(await erase(collection, context, variables), { variables: variables.length });
     }
     case 'variable.upsert': {
-      required(command.name, 'name');
-      const collection = await figma.variables.getVariableCollectionByIdAsync(id(command.collectionId, context));
-      assert(collection, 'Collection not found');
-      const matches = (await figma.variables.getLocalVariablesAsync()).filter(v => v.variableCollectionId === collection.id && v.name === command.name);
-      assert(matches.length <= 1, 'Ambiguous variable name');
-      assert(!matches.length || matches[0].resolvedType === command.type, 'Existing variable has another type');
-      const variable = matches[0] || made(figma.variables.createVariable(command.name, collection, command.type), 'variable', context);
+      const found = command.id === undefined ? null : await variableOf(command.id, context);
+      const collection = await collectionOf(found ? found.variableCollectionId : command.collectionId, context);
+      assert(!found || command.collectionId === undefined || id(command.collectionId, context) === collection.id, 'A variable cannot move to another collection');
+      const name = required(command.name === undefined ? found.name : command.name, 'name'), type = command.type === undefined ? found.resolvedType : command.type;
+      const existing = upserted(found, name, (await figma.variables.getLocalVariablesAsync()).filter(v => v.variableCollectionId === collection.id && v.name === name), 'Ambiguous variable name');
+      assert(!existing || existing.resolvedType === type, 'Existing variable has another type');
+      const variable = existing || made(figma.variables.createVariable(name, collection, type), 'variable', context);
       try {
-        let value = command.value;
-        if (value && typeof value === 'object' && value.alias) {
-          const alias = await figma.variables.getVariableByIdAsync(id(value.alias, context));
-          assert(alias && alias.resolvedType === command.type, 'Alias must reference a variable of the same type');
-          value = figma.variables.createVariableAlias(alias);
-        } else if (command.type === 'COLOR') value = color(value);
-        const modeId = command.modeId || collection.defaultModeId;
-        assert(collection.modes.some(m => m.modeId === modeId), 'Mode not found');
-        await change(variable, context, () => variable.setValueForMode(modeId, value));
-        if (command.scopes) await change(variable, context, () => { variable.scopes = command.scopes; });
+        const values = []; // All read before the first write.
+        for (const key of Object.keys(command.values || {})) values.push([modeOf(collection, key), await variableValue(command.values[key], type, context)]);
+        if (command.value !== undefined) {
+          values.push([command.modeId || collection.defaultModeId, await variableValue(command.value, type, context)]);
+          assert(collection.modes.some(m => m.modeId === values[0][0]), 'Mode not found');
+        }
+        const write = action => change(variable, context, action);
+        if (variable.name !== name) await write(() => { variable.name = name; });
+        for (const [modeId, value] of values) await write(() => variable.setValueForMode(modeId, value));
+        if (command.scopes) await write(() => { variable.scopes = command.scopes; });
+        if (command.description !== undefined) await write(() => { variable.description = command.description; });
+        for (const platform of Object.keys(command.codeSyntax || {})) {
+          const code = command.codeSyntax[platform];
+          if (code !== null) await write(() => variable.setVariableCodeSyntax(platform, code));
+          else if (platform in variable.codeSyntax) await write(() => variable.removeVariableCodeSyntax(platform)); // Figma refuses one that is not there.
+        }
         remember(command.ref, variable, context); return { id: variable.id };
-      } catch (error) { if (!matches.length) variable.remove(); throw error; }
+      } catch (error) { if (!existing) variable.remove(); throw error; }
     }
+    case 'variable.delete': return erase(await variableOf(command.variableId, context), context);
     case 'variable.bind': {
       const target = await node(command.nodeId, context);
       const variable = command.variableId === null ? null : await variableOf(command.variableId, context);
@@ -1043,6 +1196,10 @@ async function operation(command, context) {
       const page = made(figma.createPage(), 'node', context);
       try { page.name = required(command.name, 'name'); await openPage(page, context); return await brief(remember(command.ref, page, context)); }
       catch (error) { page.remove(); throw error; }
+    }
+    case 'page.update': {
+      const page = await node(command.nodeId, context); assert(page.type === 'PAGE', 'Expected page');
+      await change(page, context, () => { page.name = command.name; }); return brief(page);
     }
     case 'page.set': {
       const page = await node(command.nodeId, context); assert(page.type === 'PAGE', 'Expected page');
@@ -1237,11 +1394,37 @@ function validate(commands) {
       else if (value === undefined) refuse('nodeId', 'missing; needs a node ID, or an image in "file" instead');
       else image(value, field);
     },
-    props: (value, field, { op, kind }) => props(op === 'image.create' && value ? Object.assign({}, value, { fills: [] }) : value, op === 'style.upsert' ? new Set(STYLE_PROPS[kind]) : NODE_INPUT, field), // The image replaces fills.
+    props: (value, field, { op, kind }) => props(op === 'image.create' && value ? Object.assign({}, value, { fills: [] }) : value, op === 'style.upsert' ? new Set(kind === undefined ? [].concat(...Object.values(STYLE_PROPS)) : STYLE_PROPS[kind]) : NODE_INPUT, field), // The image replaces fills.
     ref: define,
     node: (_value, _field, command) => nodeSpec(command, ''),
     ranges,
-    variable: (value, field, { type }) => {
+    existing: (value, field) => { if (value !== undefined) reference(value, field); },
+    'text?': (value, field) => { if (value !== undefined) forms.text(value, field); },
+    'string?': (value, field) => check(value === undefined || typeof value === 'string', field, value, 'a string'),
+    'name|defaultValue': (value, field, { defaultValue }) => {
+      if (value !== undefined || defaultValue === undefined) check(typeof value === 'string' && value, field, value, 'a new name, or give a defaultValue');
+      check(defaultValue === undefined || ['string', 'boolean'].includes(typeof defaultValue), 'defaultValue', defaultValue, 'a string or a boolean');
+    },
+    variant: (value, field) => {
+      if (value === undefined) return;
+      check(isObject(value) && Object.keys(value).length > 0, field, value, 'an object like {"Size":"Large"}');
+      for (const key of Object.keys(value)) check(typeof value[key] === 'string', field + '.' + clip(key, 40), value[key], 'a string');
+    },
+    codeSyntax: (value, field) => {
+      if (value === undefined) return;
+      check(isObject(value), field, value, 'an object like {"WEB":"var(--ink)"}');
+      for (const key of Object.keys(value)) {
+        if (!PLATFORMS.includes(key)) refuse(field + '.' + clip(key, 40), 'unknown platform; allowed: ' + PLATFORMS.join(', '));
+        check(value[key] === null || typeof value[key] === 'string' && value[key], field + '.' + key, value[key], 'a nonempty string, or null to remove it');
+      }
+    },
+    values: (value, field, command) => {
+      if (value === undefined) return;
+      check(isObject(value) && Object.keys(value).length > 0, field, value, 'an object with a value per mode name or mode ID');
+      for (const key of Object.keys(value)) forms.variable(value[key], field + '.' + clip(key, 40), { type: command.type });
+    },
+    variable: (value, field, { type, values }) => {
+      if (values !== undefined) return check(value === undefined, field, value, 'to be left out when values is given');
       check(value !== undefined, field, value, 'a value');
       if (value && value.alias) reference(value.alias, field + '.alias');
       else if (type === 'COLOR' && typeof value === 'string') check(HEX.test(value), field, value, '"#RRGGBB", "#RRGGBBAA", an RGBA object or {"alias": id}');
@@ -1265,6 +1448,7 @@ function validate(commands) {
     const fields = OPERATIONS[command.op];
     for (const field of Object.keys(fields)) {
       const form = fields[field], value = command[field];
+      if (value === undefined && 'id' in fields && command.id !== undefined) continue; // An existing object needs only what changes.
       if (Array.isArray(form)) check(form.includes(value), field, value, form.join(', '));
       else if (typeof form === 'number') {
         check(Array.isArray(value) && value.length >= form, field, value, 'an array of at least ' + form + ' IDs');

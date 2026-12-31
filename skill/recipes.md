@@ -20,7 +20,7 @@ node output/items.mjs | design-bridge run - --target ab12cd
 ```
 
 - Windows PowerShell 5 turns non-ASCII text in a pipe into `?`. There, write the batch to a file with `writeFileSync` and run the file.
-- `componentId` is a master COMPONENT, not its variant set. For existing instances use `instance.properties`.
+- `componentId` is a master COMPONENT, or its variant set with `variant: {"Size":"Large"}`. For existing instances use `instance.properties`.
 - `component.property` returns the new key as `propertyName`; read it before connecting text or visibility in the next batch. `$ref` cannot stand for a property key.
 - Patch only the requested fields. Reordering takes `parentId` and `index` beside `props`. Do not rebuild a subtree for a spacing change.
 
