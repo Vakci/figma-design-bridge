@@ -1759,7 +1759,49 @@ async function execute(command) {
   } finally { if (mutating && !context.undone) figma.commitUndo(); }
 }
 
-figma.showUI(__uiFiles__.main, { width: 360, height: 460, themeColors: true, visible: false });
+// The plugin's window is a title bar only, next to Figma's toolbar: with no window at all Figma shows a "Running" bar with a spinner.
+// It grows into the panel when something needs the user. Places are in pixels from the top left of the canvas area,
+// which panning and zooming do not change; Figma takes positions in canvas units and does not keep a moved window on the screen.
+const SMALL = { width: 200, height: 0 }, PANEL = { width: 360, height: 460 };
+function canvasArea() {
+  const bounds = figma.viewport.bounds, zoom = figma.viewport.zoom;
+  return { x: bounds.x, y: bounds.y, zoom, width: bounds.width * zoom, height: bounds.height * zoom };
+}
+// Left of Figma's toolbar, which is centred in Figma's window and not in the canvas area; a plugin cannot ask how wide that window is.
+// shortcut: takes the right panel as 240 px, its narrowest, and as absent when nothing stands left of the canvas; a wider one only leaves a larger gap.
+function startPlace() {
+  const area = canvasArea(), at = figma.ui.getPosition();
+  const left = at.windowSpace.x - (at.canvasSpace.x - area.x) * area.zoom; // Width of what stands left of the canvas area.
+  const x = Math.round((left + area.width + (left > 1 ? 240 : 0)) / 2 - left) - 520; // 520: half the toolbar, a gap and this window.
+  return x >= 12 ? { x, y: area.height - 57 } : { x: 12, y: area.height - 109 }; // Too narrow for both: above the toolbar.
+}
+// The nearest place where a window of this size is whole inside the canvas area. 40: the title bar that Figma draws.
+function inside(place, size) {
+  const area = canvasArea();
+  return { x: Math.max(8, Math.min(place.x, area.width - size.width - 8)), y: Math.max(8, Math.min(place.y, area.height - size.height - 40 - 8)) };
+}
+function placeNow() {
+  const area = canvasArea(), at = figma.ui.getPosition().canvasSpace;
+  return { x: (at.x - area.x) * area.zoom, y: (at.y - area.y) * area.zoom };
+}
+function moveTo(place) {
+  const area = canvasArea();
+  figma.ui.reposition(area.x + place.x / area.zoom, area.y + place.y / area.zoom);
+}
+let home = null; // Where the small window stood when it grew into the panel.
+function setPanel(open) {
+  if (open && !home) {
+    home = placeNow();
+    figma.ui.resize(PANEL.width, PANEL.height);
+    moveTo(inside({ x: home.x, y: home.y - PANEL.height }, PANEL)); // It grows upwards.
+  } else if (!open && home) {
+    figma.ui.resize(SMALL.width, SMALL.height);
+    moveTo(inside(home, SMALL)); // Figma's window may have become smaller meanwhile.
+    home = null;
+  }
+}
+figma.showUI(__uiFiles__.main, { width: SMALL.width, height: SMALL.height, themeColors: true });
+moveTo(startPlace()); // Every time: Figma did not bring the window back to where it had been dragged.
 // 0.2.0 kept the connection key here.
 figma.clientStorage.deleteAsync('design-bridge-token').catch(() => { /* Nothing to delete, or storage is unavailable. */ });
 // The bridge writes the key to the file that manifest.json lists as ui.key. Anything else in it is never sent on.
@@ -1779,8 +1821,7 @@ figma.ui.onmessage = async message => {
     sendContext();
     figma.ui.postMessage({ type: 'settings', token: connectionKey() });
   } else if (message.type === 'panel') {
-    if (message.visible === true) figma.ui.show();
-    else if (message.visible === false) figma.ui.hide();
+    if (message.open === true || message.open === false) setPanel(message.open);
   } else if (message.type === 'pixels') {
     if (decoding && message.id === decoding.id) decoding.finish(message); // Another ID is an answer that came too late.
   } else if (message.type === 'command') {

@@ -5,7 +5,7 @@
 | What you see | What to do |
 | --- | --- |
 | Figma: "An error occurred while loading the plugin environment" | The key file does not exist yet. Run `design-bridge start` once or ask your agent to start Design Bridge, then run the plugin again. |
-| Nothing opens when you run the plugin | That is how it looks when it works: the panel stays hidden while the plugin is connected, and Figma shows **Running Design Bridge** at the bottom of the canvas. Ask your agent to check with `design-bridge status`. |
+| Only a small "Design Bridge" title bar appears when you run the plugin | That is how it looks when it works: the panel opens only when something needs you. Ask your agent to check with `design-bridge status`. |
 | Panel: "The service is not running. Retrying…" | Ask your agent to start Design Bridge, or run `design-bridge start`. The panel connects by itself. |
 | Panel: "The connection key has changed" or "is missing" | If the service is not running, ask your agent to start Design Bridge or run `design-bridge start`. Then run the plugin again. Only a new run reads a new key. |
 | Panel: "Another document is connected" or "Another run of this plugin is connected" | One panel holds the connection. Click **Use this document** to move it here, or close the other one. While a command is unfinished the button works only after its time limit of 60 seconds. |

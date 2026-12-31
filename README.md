@@ -29,7 +29,7 @@ For Codex, write `--codex`. Keep the folder where it is: Figma loads the plugin 
 
 **2. Start it.** Open a new conversation with your agent and say: **Start Design Bridge.**
 
-**3. Open the plugin in Figma.** The first time, import it: in the Figma desktop app open a design file, choose **Plugins → Development → Import plugin from manifest…** and pick `manifest.json` in the folder from step 1. Then run **Plugins → Development → Design Bridge**. No window opens: Figma shows **Running Design Bridge** at the bottom of the canvas, and the plugin's panel appears only when something needs you.
+**3. Open the plugin in Figma.** The first time, import it: in the Figma desktop app open a design file, choose **Plugins → Development → Import plugin from manifest…** and pick `manifest.json` in the folder from step 1. Then run **Plugins → Development → Design Bridge**. A small **Design Bridge** window appears next to Figma's toolbar. It opens into a panel only when something needs you.
 
 **4. Ask for what you want.** For example:
 
@@ -44,7 +44,7 @@ Next time, begin at step 2. The import in step 3 is needed only once.
 ## Good to know
 
 - Every change can be taken back with Undo in Figma.
-- To stop the plugin, press **Cancel** next to **Running Design Bridge**, or close the file. The service then stops by itself three minutes later, so nothing is left running.
+- To stop the plugin, close the small **Design Bridge** window, or close the file. The service then stops by itself three minutes later, so nothing is left running.
 - The agent knows how Figma works, not your taste. Give it your project's design guidelines, or a skill for typography, color and layout, and it will apply them.
 
 ## More

@@ -30,7 +30,7 @@
 <script>
   const BASE = 'http://localhost:3847';
   const RUN_AGAIN = 'Ask your agent to start Design Bridge, or run design-bridge start. Then run this plugin again.';
-  const HIDES = '\nThis panel hides in a moment and comes back when it needs you.';
+  const SHRINKS = '\nThis panel shrinks to its title bar in a moment and opens again when it needs you.';
   const QUIET = ['Connected', 'Applying changes…']; // The only states that need nothing from the user.
   const button = document.getElementById('connect');
   const takeover = document.getElementById('takeover');
@@ -41,22 +41,22 @@
   let running = false, connected = false;
   let other = null; // Name of the document that holds the connection while this panel waits.
   let insist = false; // The user pressed "Use this document"; good for one attempt.
-  let visible = false, hiding = null; // The plugin opens hidden. hiding: the timer that hides the panel.
+  let isOpen = false, closing = null; // Closed, the window is a title bar only, as at the start. closing: the timer that closes the panel.
   function post(message) { parent.postMessage({ pluginMessage: message }, '*'); }
-  function setVisible(on) { visible = on; post({ type: 'panel', visible: on }); }
-  // In a quiet state the panel hides after 3 seconds, and a command does not bring it back. While it connects it stays as it is.
-  // Any other state shows it at once.
-  function hideOrShow(text) {
+  function setOpen(open) { isOpen = open; post({ type: 'panel', open }); }
+  // In a quiet state the panel closes after 3 seconds, and a command does not open it. While it connects it stays as it is.
+  // Any other state opens it at once.
+  function openOrClose(text) {
     if (wanted && QUIET.includes(text)) {
-      if (visible && hiding === null) hiding = setTimeout(() => { hiding = null; setVisible(false); }, 3000);
+      if (isOpen && closing === null) closing = setTimeout(() => { closing = null; setOpen(false); }, 3000);
       return;
     }
-    clearTimeout(hiding);
-    hiding = null;
-    if (!visible && text !== 'Connecting…') setVisible(true);
+    clearTimeout(closing);
+    closing = null;
+    if (!isOpen && text !== 'Connecting…') setOpen(true);
   }
   function show(text, detail) {
-    hideOrShow(text);
+    openOrClose(text);
     document.getElementById('statusText').textContent = text;
     document.getElementById('status').classList.toggle('connected', connected);
     if (detail !== undefined) document.getElementById('log').textContent = detail;
@@ -110,7 +110,7 @@
         insist = false;
         await request('/connect', { clientId, document: documentInfo.document, page: documentInfo.page, takeover: force }, AbortSignal.timeout(5000));
         connected = true; other = null; insist = false; delay = 1000;
-        show('Connected', 'Ready. Continue the conversation with your agent.' + HIDES);
+        show('Connected', 'Ready. Continue the conversation with your agent.' + SHRINKS);
         await serve();
       } catch (error) {
         connected = false;
@@ -139,7 +139,7 @@
       const result = await new Promise(resolve => { pending = { id: job.id, resolve }; post({ type: 'command', id: job.id, command: job.command }); });
       clearTimeout(slow);
       await report(job.id, result);
-      show('Connected', (result.ok ? '✓ ' + job.command.op + ' finished.' : 'Error: ' + result.error + (result.mayHaveChanges ? '\nSome changes may have been applied. Check the document before repeating.' : '')) + HIDES);
+      show('Connected', (result.ok ? '✓ ' + job.command.op + ' finished.' : 'Error: ' + result.error + (result.mayHaveChanges ? '\nSome changes may have been applied. Check the document before repeating.' : '')) + SHRINKS);
     }
   }
   // Repeats only the report. A received command is never executed again.

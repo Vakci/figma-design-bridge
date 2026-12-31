@@ -35,7 +35,7 @@ design-bridge start
 
 The import is needed once. From then on the easiest way to begin is to tell your agent, once it has [the skill](#the-skill), to start Design Bridge. It runs the service in the background, and you run the plugin in the file you want to work on. The other way is `design-bridge start` in a terminal.
 
-The plugin runs without a window: Figma shows **Running Design Bridge** at the bottom of the canvas, and the plugin's panel appears only when something needs you, or when one command has run for a minute. To stop the plugin, press **Cancel** there or close the file.
+While the plugin runs, its window is a title bar at the bottom of the canvas, left of Figma's toolbar; you can drag it anywhere. It opens into a panel only when something needs you, or when one command has run for a minute, and shrinks again when that is over. To stop the plugin, close that window or close the file.
 
 The service stops by itself 3 minutes after the plugin has stopped, or after 10 minutes if no plugin ever connected, so nothing is left running. Each command that reaches the service starts that time again, and a command that Figma has not answered keeps the service up for at most an hour.
 

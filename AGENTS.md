@@ -30,5 +30,5 @@ These rules are for changing Design Bridge itself. To design in Figma with it, r
 ## Live Figma
 
 - The tests do not replace a check in Figma. Use an empty document made for it, never someone's work.
-- Before editing `plugin/`, press **Cancel** on Figma's "Running Design Bridge" bar while no command is pending: hot reload restarts the plugin. The panel is hidden while the plugin is connected.
+- Before editing `plugin/`, close the small Design Bridge window in Figma while no command is pending: hot reload restarts the plugin.
 - Record what live Figma showed, and mark in `CHANGELOG.md` what has not been seen there.

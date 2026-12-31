@@ -119,7 +119,7 @@ function build({ dynamicPage = true, undo = 'works', modes: modeLimit = 1 } = {}
   const mixed = Symbol('figma.mixed');
   const messages = [], answers = new Map(), handlers = new Map(), handles = new Map();
   const loadedFonts = new Set(), loadedPages = new Set(['0:1']), images = new Map(), storage = new Map();
-  let items = new Map(), history = [], redo = [], current = '0:1', sequence = 0, shown = false, visible = false, seen = false;
+  let items = new Map(), history = [], redo = [], current = '0:1', sequence = 0, win = null, left = 0; // win: the plugin's window, placed in canvas units. left: pixels of Figma's window left of the canvas area
 
   // --- document store: plain states by id; handles are proxies that look the state up on every access ---
   const nextId = (prefix = '1:', suffix = '') => { let id; do id = prefix + ++sequence + suffix; while (items.has(id)); return id; };
@@ -734,10 +734,15 @@ function build({ dynamicPage = true, undo = 'works', modes: modeLimit = 1 } = {}
     mixed,
     ui: guard({
       onmessage: undefined,
-      hide() { visible = false; },
-      show() { visible = seen = true; },
+      // Like Figma: a resize keeps the top left corner, and nothing keeps a moved window on the screen.
+      resize(width, height) { Object.assign(win || fail('No UI to resize'), { width, height }); },
+      reposition(x, y) { Object.assign(win || fail('No UI to move'), { x, y }); },
+      getPosition() {
+        const { x, y } = win || fail('No UI to locate'), { bounds, zoom } = figma.viewport;
+        return { windowSpace: { x: left + (x - bounds.x) * zoom, y: (y - bounds.y) * zoom }, canvasSpace: { x, y } };
+      },
       postMessage(message) {
-        if (!shown) fail('No UI to send a message to');
+        if (!win) fail('No UI to send a message to');
         const sent = structuredClone(message); // like Figma, refuses symbols and functions
         messages.push(sent);
         const answer = answers.get(sent.type);
@@ -745,8 +750,9 @@ function build({ dynamicPage = true, undo = 'works', modes: modeLimit = 1 } = {}
       }
     }, 'figma.ui'),
     clientStorage: guard({ getAsync: async key => storage.get(key), setAsync: async (key, value) => { storage.set(key, copy(value)); }, deleteAsync: async key => { storage.delete(key); } }, 'figma.clientStorage'),
-    viewport: guard({ scrollAndZoomIntoView(nodes) { nodes.forEach(item => stateOf(item)); } }, 'figma.viewport'),
-    showUI(html, options) { shown = true; visible = options?.visible ?? true; seen ||= visible; },
+    // A test sets bounds and zoom as a person who pans and zooms would.
+    viewport: guard({ bounds: { x: 0, y: 0, width: 1280, height: 800 }, zoom: 1, scrollAndZoomIntoView(nodes) { nodes.forEach(item => stateOf(item)); } }, 'figma.viewport'),
+    showUI(html, { width = 300, height = 200, position = { x: 0, y: 0 } } = {}) { win = { width, height, ...position }; },
     on(event, handler) {
       if (!['selectionchange', 'currentpagechange'].includes(event)) fail('fake-figma: event is not modelled: ' + event);
       handlers.set(event, [...(handlers.get(event) || []), handler]);
@@ -863,8 +869,8 @@ function build({ dynamicPage = true, undo = 'works', modes: modeLimit = 1 } = {}
   const ui = {
     send: message => (figma.ui.onmessage || fail('The plugin has not set figma.ui.onmessage'))(structuredClone(message)),
     answer(type, reply) { answers.set(type, reply); },
-    get visible() { return visible; },
-    get seen() { return seen; } // Whether it was ever visible.
+    get window() { return { ...win }; }, // { width, height, x, y }
+    set left(pixels) { left = pixels; }
   };
 
   // --- rebuilding from captured snapshots ---

@@ -28,6 +28,16 @@ test('the plugin loads and answers document', async () => {
   assert.deepEqual(fake.messages.slice(-2).map(m => m.type), ['context', 'settings']);
 });
 
+test('the window of the plugin: nothing before showUI, a resize keeps its corner, and it can stand off the screen', () => {
+  const { figma, ui } = createFake();
+  for (const call of [() => figma.ui.resize(10, 10), () => figma.ui.reposition(1, 1), () => figma.ui.getPosition()]) assert.throws(call, /No UI/);
+  figma.showUI('', { width: 200, height: 0, position: { x: 5, y: 6 } });
+  figma.ui.resize(360, 460);
+  assert.deepEqual(ui.window, { width: 360, height: 460, x: 5, y: 6 });
+  figma.ui.reposition(9000, 9000);
+  assert.deepEqual(figma.ui.getPosition().canvasSpace, { x: 9000, y: 9000 });
+});
+
 test('a test can answer a message from the plugin', async () => {
   const { figma, ui } = createFake();
   figma.showUI('');
