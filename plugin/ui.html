@@ -41,21 +41,22 @@
   let running = false, connected = false;
   let other = null; // Name of the document that holds the connection while this panel waits.
   let insist = false; // The user pressed "Use this document"; good for one attempt.
-  let visible = true, hiding = null; // hiding: the timer that hides the panel.
+  let visible = false, hiding = null; // The plugin opens hidden. hiding: the timer that hides the panel.
   function post(message) { parent.postMessage({ pluginMessage: message }, '*'); }
   function setVisible(on) { visible = on; post({ type: 'panel', visible: on }); }
-  // In a quiet state the panel hides after 3 seconds, and a command does not bring it back. Any other state shows it at once.
-  function hideOrShow(quiet) {
-    if (quiet) {
+  // In a quiet state the panel hides after 3 seconds, and a command does not bring it back. While it connects it stays as it is.
+  // Any other state shows it at once.
+  function hideOrShow(text) {
+    if (wanted && QUIET.includes(text)) {
       if (visible && hiding === null) hiding = setTimeout(() => { hiding = null; setVisible(false); }, 3000);
       return;
     }
     clearTimeout(hiding);
     hiding = null;
-    if (!visible) setVisible(true);
+    if (!visible && text !== 'Connecting…') setVisible(true);
   }
   function show(text, detail) {
-    hideOrShow(wanted && QUIET.includes(text));
+    hideOrShow(text);
     document.getElementById('statusText').textContent = text;
     document.getElementById('status').classList.toggle('connected', connected);
     if (detail !== undefined) document.getElementById('log').textContent = detail;

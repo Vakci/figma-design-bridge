@@ -107,8 +107,8 @@ function openPanel(t, { fetch: answer, bridge, plugin = () => {}, token = bridge
     count: path => requests.filter(item => item.path === path).length,
     /** Waits for the panel's next pause, ends it and returns its length. */
     async tick() { const timer = await until(() => timers.shift(), 'a pause of the panel'); timer.run(); return timer.ms; },
-    /** What the panel asked of the plugin, in order: true to be visible, false to be hidden. It opens visible. */
-    shown, get visible() { return shown.at(-1) ?? true; },
+    /** What the panel asked of the plugin, in order: true to be visible, false to be hidden. It opens hidden. */
+    shown, get visible() { return shown.at(-1) ?? false; },
     /** Whether the 3 s are running; pass3s() ends them. */
     get hiding() { const hides = aside.filter(timer => timer.ms === 3000); assert.ok(hides.length < 2, 'two waits at once'); return hides.length === 1; },
     pass3s() { assert.ok(self.hiding, 'the panel is not about to hide'); self.pass(3000); },
@@ -797,28 +797,83 @@ async function connectedPanel(t) {
   await until(() => service.poll, 'poll');
   return { panel, service };
 }
+/** Ends the connection of that panel, and gives it back. */
+async function down(panel, service) {
+  service.answers['/connect'] = refused;
+  service.poll(refused);
+  service.poll = null;
+  await until(() => /not running/.test(panel.text()), 'outage');
+}
+async function up(panel, service) {
+  service.answers = {};
+  await panel.tick();
+  await until(() => service.poll, 'connection');
+}
 const other = document => () => json(409, { error: 'Another Figma document is connected', document });
 
-test('the panel stays visible for 3 seconds after it connects, says so, and then hides', async t => {
-  const { panel } = await connectedPanel(t);
+test('a plugin that connects at once never shows its panel', async t => {
+  const bridge = await setup(t), { fake, panel } = openPlugin(t, bridge, 'One');
+  await until(panel.connected, 'connection');
+  assert.equal(panel.hiding, false);
+  panel.pass(60000);
+  assert.equal(fake.ui.seen, false); assert.deepEqual(panel.shown, []);
+});
+
+test('a plugin that starts before the service shows its panel at once, and hides it 3 seconds after it connects', async t => {
+  const bridge = await setup(t);
+  await bridge.close();
+  const { fake, panel } = openPlugin(t, bridge, 'One');
+  await until(() => fake.ui.visible, 'panel');
+  assert.match(panel.text(), /^The service is not running\. Retrying…\nAsk your agent to start Design Bridge/);
+  await bridge.open();
+  await panel.tick();
+  await until(panel.connected, 'connection');
+  assert.match(panel.text(), /^Connected\n.*\nThis panel hides in a moment/);
+  panel.pass(2999);
+  assert.equal(fake.ui.visible, true);
+  panel.pass(1);
+  assert.equal(fake.ui.visible, false);
+});
+
+test('a visible panel stays for 3 seconds after it connects, says so, and then hides', async t => {
+  const { panel, service } = await connectedPanel(t);
+  await down(panel, service); await up(panel, service);
   assert.match(panel.text(), /^Connected\nReady\..*\nThis panel hides in a moment and comes back when it needs you\.$/);
   assert.equal(panel.visible, true); assert.equal(panel.hiding, true);
   panel.pass3s();
-  assert.equal(panel.visible, false); assert.equal(panel.hiding, false); assert.deepEqual(panel.shown, [false]);
+  assert.equal(panel.visible, false); assert.equal(panel.hiding, false); assert.deepEqual(panel.shown, [true, false]);
 });
 
 test('a change of state within the 3 seconds cancels the hiding, and the next connection starts it anew', async t => {
   const { panel, service } = await connectedPanel(t);
-  service.answers['/connect'] = refused;
-  service.poll(refused);
-  await until(() => /not running/.test(panel.text()), 'outage');
+  await down(panel, service); await up(panel, service);
+  panel.pass(2000);
+  await down(panel, service);
   assert.equal(panel.hiding, false);
-  delete service.answers['/connect'];
-  await panel.tick();
-  await until(panel.connected, 'reconnection');
-  assert.equal(panel.hiding, true); assert.deepEqual(panel.shown, []);
+  panel.pass(2000);
+  await up(panel, service);
+  panel.pass(2999);
+  assert.deepEqual(panel.shown, [true]);
+  panel.pass(1);
+  assert.deepEqual(panel.shown, [true, false]);
+});
+
+test('a panel that the user connects again stays visible while it connects, and hides 3 seconds later', async t => {
+  let accept;
+  const { panel, service } = await connectedPanel(t);
+  panel.press('connect');
+  await until(panel.idle, 'disconnected');
+  service.answers['/connect'] = () => new Promise(resolve => { accept = () => resolve(json(200, {})); });
+  panel.press('connect');
+  await until(() => accept, 'attempt');
+  assert.match(panel.text(), /^Connecting…/);
+  panel.pass(60000);
+  assert.deepEqual(panel.shown, [true]); assert.equal(panel.hiding, false);
+  accept();
+  await until(panel.connected, 'connection');
+  assert.equal(panel.visible, true);
   panel.pass3s();
-  assert.equal(panel.visible, false);
+  assert.deepEqual(panel.shown, [true, false]);
 });
 
 const job = () => json(200, { id: 'x', command: { op: 'styles' } });
@@ -837,25 +892,31 @@ for (const [state, text, enter] of [
   }]
 ]) test('a hidden panel comes back at once and stays: ' + state, async t => {
   const { panel, service } = await connectedPanel(t);
-  panel.pass3s();
   await enter(panel, service);
   await until(() => text.test(panel.text()), state);
-  assert.deepEqual(panel.shown, [false, true]); assert.equal(panel.hiding, false);
+  assert.deepEqual(panel.shown, [true]); assert.equal(panel.hiding, false);
 });
 
-test('a panel that has never connected does not hide', async t => {
-  for (const [token, fetch] of [['', refused], [key(), refused], [key(), async () => json(401, {})], [key(), async path => path === '/connect' ? other('Two')() : json(200, { connected: true, client: { document: 'Two' } })]]) {
-    const panel = openPanel(t, { token, fetch });
-    panel.settings();
-    for (let i = 0; i < 50; i++) await turn();
-    assert.equal(panel.hiding, false); assert.deepEqual(panel.shown, []);
-  }
+for (const [state, text, fetch, token] of [
+  ['the key is missing', /^The connection key is missing/, refused, ''],
+  ['the service is not running', /^The service is not running/, refused],
+  ['the key has changed', /^The connection key has changed/, async () => json(401, {})],
+  ['the service refuses', /^Reconnecting…/, async () => json(500, {})],
+  ['another document is connected', /^Another document is connected/, other('Two')],
+  ['another run of the plugin is connected', /^Another run of this plugin is connected/, other('Doc')]
+]) test('a panel that cannot connect at the start is shown at once and does not hide: ' + state, async t => {
+  const panel = openPanel(t, { fetch, token });
+  panel.settings();
+  await until(() => text.test(panel.text()), state);
+  assert.deepEqual(panel.shown, [true]);
+  for (let i = 0; i < 50; i++) await turn();
+  panel.pass(60000);
+  assert.deepEqual(panel.shown, [true]); assert.equal(panel.hiding, false);
 });
 
 test('the panel hides again 3 seconds after an outage, also one that began while a result was kept', async t => {
   for (const kept of [false, true]) {
     const { panel, service } = await connectedPanel(t);
-    panel.pass3s();
     if (kept) { service.answers['/result'] = refused; service.poll(job); } else { service.answers['/connect'] = refused; service.poll(refused); }
     await until(() => panel.visible, 'outage');
     service.answers = {};
@@ -863,7 +924,7 @@ test('the panel hides again 3 seconds after an outage, also one that began while
     await until(() => /^Connected\n/.test(panel.text()), 'connection');
     assert.equal(panel.visible, true); assert.equal(panel.hiding, true);
     panel.pass3s();
-    assert.deepEqual(panel.shown, [false, true, false]);
+    assert.deepEqual(panel.shown, [true, false]);
   }
 });
 
@@ -871,7 +932,11 @@ test('the 3 seconds are not prolonged by commands, and a disconnect during a com
   let finish;
   const bridge = await setup(t);
   const panel = openPanel(t, { bridge, plugin: (message, receive) => { if (message.type === 'command') finish = () => receive({ type: 'result', id: message.id, result: { ok: true } }); } });
+  await bridge.close();
   panel.settings();
+  await until(() => panel.visible, 'no service');
+  await bridge.open();
+  await panel.tick();
   await until(panel.connected, 'connection');
   bridge.call('/command', { op: 'styles' }, { target: panel.target });
   await until(() => finish, 'command');
@@ -881,7 +946,7 @@ test('the 3 seconds are not prolonged by commands, and a disconnect during a com
   assert.equal(panel.visible, true);
   finish();
   await until(panel.idle, 'stopped');
-  assert.deepEqual(panel.shown, [false, true]); assert.equal(panel.hiding, false);
+  assert.deepEqual(panel.shown, [true, false, true]); assert.equal(panel.hiding, false);
 });
 
 /** A hidden panel on a bridge. `command()` sends one and gives what lets Figma finish it, once the panel holds it. */
@@ -890,7 +955,6 @@ async function hiddenPanel(t) {
   const bridge = await setup(t), panel = openPanel(t, { bridge, plugin: (message, receive) => { if (message.type === 'command') held = () => receive({ type: 'result', id: message.id, result: { ok: true, data: 7 } }); } });
   panel.settings();
   await until(panel.connected, 'connection');
-  panel.pass3s();
   return { panel, command: async () => {
     held = null;
     const answer = bridge.call('/command', { op: 'styles' }, { target: panel.target });
@@ -907,12 +971,12 @@ test('a command that takes 59 seconds leaves a hidden panel hidden, also when an
     await finish();
   }
   panel.pass(60000);
-  assert.match(panel.text(), /^Connected/); assert.deepEqual(panel.shown, [false]);
+  assert.match(panel.text(), /^Connected/); assert.deepEqual(panel.shown, []);
 });
 
 test('a command that takes 60 seconds shows the panel, which hides 3 seconds after the command ends', async t => {
   const { panel, command } = await hiddenPanel(t);
-  for (const shown of [[false, true], [false, true, false, true]]) { // The second command has 60 seconds of its own.
+  for (const shown of [[true], [true, false, true]]) { // The second command has 60 seconds of its own.
     const finish = await command();
     panel.pass(59999);
     assert.equal(panel.visible, false); assert.match(panel.text(), /^Applying changes…/);
@@ -931,14 +995,11 @@ test('a command that takes 60 seconds shows the panel, which hides 3 seconds aft
 test('commands run while the plugin keeps its panel hidden, also one that fails, and their answers arrive', async t => {
   const bridge = await setup(t), { fake, panel } = openPlugin(t, bridge, 'One');
   await until(panel.connected, 'connection');
-  assert.equal(fake.ui.visible, true);
-  panel.pass3s();
-  assert.equal(fake.ui.visible, false);
   const made = await bridge.call('/command', { op: 'node.create', kind: 'FRAME' }, { target: panel.target });
   assert.equal(made.ok, true); assert.equal(fake.figma.currentPage.children[0].id, made.data.id);
   assert.equal((await bridge.call('/command', { op: 'nonsense' }, { target: panel.target })).ok, false);
   await until(() => /^Connected\nError: /.test(panel.text()), 'the panel is done');
-  assert.equal(fake.ui.visible, false); assert.deepEqual(panel.shown, [false]);
+  assert.equal(fake.ui.seen, false); assert.deepEqual(panel.shown, []);
   await bridge.close();
   await until(() => fake.ui.visible, 'the panel is back');
 });
@@ -946,8 +1007,8 @@ test('commands run while the plugin keeps its panel hidden, also one that fails,
 test('the plugin shows and hides its panel only when the message says true or false', async () => {
   const fake = createFake();
   loadPlugin(fake);
-  assert.equal(fake.ui.visible, true, 'it opens visible');
-  for (const visible of [false, true]) {
+  assert.equal(fake.ui.visible, false, 'it opens hidden');
+  for (const visible of [true, false]) {
     await fake.ui.send({ type: 'panel', visible });
     assert.equal(fake.ui.visible, visible);
     for (const wrong of [undefined, null, 0, 1, '', 'false', {}, []]) await fake.ui.send({ type: 'panel', visible: wrong });

@@ -1759,7 +1759,7 @@ async function execute(command) {
   } finally { if (mutating && !context.undone) figma.commitUndo(); }
 }
 
-figma.showUI(__uiFiles__.main, { width: 360, height: 460, themeColors: true });
+figma.showUI(__uiFiles__.main, { width: 360, height: 460, themeColors: true, visible: false });
 // 0.2.0 kept the connection key here.
 figma.clientStorage.deleteAsync('design-bridge-token').catch(() => { /* Nothing to delete, or storage is unavailable. */ });
 // The bridge writes the key to the file that manifest.json lists as ui.key. Anything else in it is never sent on.

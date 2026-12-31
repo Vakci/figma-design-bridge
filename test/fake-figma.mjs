@@ -119,7 +119,7 @@ function build({ dynamicPage = true, undo = 'works', modes: modeLimit = 1 } = {}
   const mixed = Symbol('figma.mixed');
   const messages = [], answers = new Map(), handlers = new Map(), handles = new Map();
   const loadedFonts = new Set(), loadedPages = new Set(['0:1']), images = new Map(), storage = new Map();
-  let items = new Map(), history = [], redo = [], current = '0:1', sequence = 0, shown = false, visible = false;
+  let items = new Map(), history = [], redo = [], current = '0:1', sequence = 0, shown = false, visible = false, seen = false;
 
   // --- document store: plain states by id; handles are proxies that look the state up on every access ---
   const nextId = (prefix = '1:', suffix = '') => { let id; do id = prefix + ++sequence + suffix; while (items.has(id)); return id; };
@@ -735,7 +735,7 @@ function build({ dynamicPage = true, undo = 'works', modes: modeLimit = 1 } = {}
     ui: guard({
       onmessage: undefined,
       hide() { visible = false; },
-      show() { visible = true; },
+      show() { visible = seen = true; },
       postMessage(message) {
         if (!shown) fail('No UI to send a message to');
         const sent = structuredClone(message); // like Figma, refuses symbols and functions
@@ -746,7 +746,7 @@ function build({ dynamicPage = true, undo = 'works', modes: modeLimit = 1 } = {}
     }, 'figma.ui'),
     clientStorage: guard({ getAsync: async key => storage.get(key), setAsync: async (key, value) => { storage.set(key, copy(value)); }, deleteAsync: async key => { storage.delete(key); } }, 'figma.clientStorage'),
     viewport: guard({ scrollAndZoomIntoView(nodes) { nodes.forEach(item => stateOf(item)); } }, 'figma.viewport'),
-    showUI() { shown = visible = true; },
+    showUI(html, options) { shown = true; visible = options?.visible ?? true; seen ||= visible; },
     on(event, handler) {
       if (!['selectionchange', 'currentpagechange'].includes(event)) fail('fake-figma: event is not modelled: ' + event);
       handlers.set(event, [...(handlers.get(event) || []), handler]);
@@ -863,7 +863,8 @@ function build({ dynamicPage = true, undo = 'works', modes: modeLimit = 1 } = {}
   const ui = {
     send: message => (figma.ui.onmessage || fail('The plugin has not set figma.ui.onmessage'))(structuredClone(message)),
     answer(type, reply) { answers.set(type, reply); },
-    get visible() { return visible; }
+    get visible() { return visible; },
+    get seen() { return seen; } // Whether it was ever visible.
   };
 
   // --- rebuilding from captured snapshots ---

@@ -7,7 +7,7 @@
 - Every command except `status` and `document` needs `--target <code>` from `design-bridge status`.
 - `design-bridge start` and `status --wait`.
 - The service stops by itself 3 minutes after the plugin is stopped or its file is closed, or after 10 minutes when no panel ever connected, so an agent can start it in the background and nothing is left running. A request with the key starts that time again. It stays while the key is being replaced, and while a command is unanswered, for an hour at most.
-- The panel hides itself 3 seconds after it connects and stays hidden while commands run. It comes back at once when something needs you: the service does not answer, the key is missing or has changed, or another document or another run of the plugin is connected.
+- The plugin runs without a window: Figma's own "Running Design Bridge" bar shows that it runs, and its Cancel stops it. The panel appears only when something needs you (the service does not answer, the key is missing or has changed, another document or another run of the plugin is connected, or one command has run for a minute) and hides again 3 seconds after the connection is back.
 - `tree`, `get`, `find`, `styles`, `variables` and `fonts` take their arguments on the command line. `run -` reads stdin, and `run --out <file>` saves the answer and prints a summary.
 - The CLI prints compact JSON, or text for `tree`; `--pretty` indents. Reads print only their data and `run` leaves out the request ID. A refused command or failed read is one line on stderr. Unknown options and extra arguments are errors.
 - `result` prints the answer as `run` would have, and exits 1 when the command failed. `status` says what to ask the person at the computer when Figma no longer answers a pending command.
@@ -68,8 +68,9 @@ Seen on 2026-12-31 with a free account in Figma desktop on Windows:
 - `examples/starter.json` with its English texts, on a new page: 20 operations in 0.5 s, and the screen is 1040×705 as it was with the Serbian ones.
 - The mark in the panel, in Figma's dark theme. The light theme was seen in a browser only.
 - The service ending itself: the owner closed the panel, and the process ended with code 0 three minutes later and freed the port. The 10 minutes without any panel and the hour for an unanswered command were not waited for.
+- The panel hidden while the plugin is connected, in the build that still showed it for 3 seconds first: reads through the command line took 312 ms in those seconds and 296 ms after it hid (medians of 8 and 20), `palette` decoded a file in the hidden panel in 299 ms, and after 90 quiet seconds reads took 313 ms. Figma shows a bar "Running Design Bridge" with Cancel at the bottom of the canvas meanwhile.
 
-**Not seen in live Figma:** the panel hiding itself; a click on `Harmony` in Figma's panel for a set that `paletteCommands` built (seen for one built by hand from the same commands); a logo on a pale field and one with two shades of a hue, which the tests cover; a drag held at the moment of a rollback with this plugin (with a test plugin it snapped back); the warning for new `characters` and the new wording of `TARGET_CHANGED` (the fake only); library styles; more than one variable mode; macOS and Linux, where only the tests run.
+**Not seen in live Figma:** the plugin opening without its panel, and the panel coming back when something needs you or after a minute of one command; a click on `Harmony` in Figma's panel for a set that `paletteCommands` built (seen for one built by hand from the same commands); a logo on a pale field and one with two shades of a hue, which the tests cover; a drag held at the moment of a rollback with this plugin (with a test plugin it snapped back); the warning for new `characters` and the new wording of `TARGET_CHANGED` (the fake only); library styles; more than one variable mode; macOS and Linux, where only the tests run.
 
 ### 0.3 measured on the test fake
 

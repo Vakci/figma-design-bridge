@@ -29,7 +29,7 @@ Za Codex piši `--codex`. Folder ostavi tu gde jeste: Figma iz njega učitava pl
 
 **2. Pokreni ga.** Otvori nov razgovor sa agentom i reci: **Pokreni Design Bridge.**
 
-**3. Otvori plugin u Figmi.** Prvi put ga uvezi: u Figma desktop aplikaciji otvori dizajn fajl, izaberi **Plugins → Development → Import plugin from manifest…** i u folderu iz prvog koraka izaberi `manifest.json`. Zatim pokreni **Plugins → Development → Design Bridge**. Na panelu će pisati **Connected**. Ostavi ga otvorenog dok radiš.
+**3. Otvori plugin u Figmi.** Prvi put ga uvezi: u Figma desktop aplikaciji otvori dizajn fajl, izaberi **Plugins → Development → Import plugin from manifest…** i u folderu iz prvog koraka izaberi `manifest.json`. Zatim pokreni **Plugins → Development → Design Bridge**. Ne otvara se nikakav prozor: Figma na dnu platna prikaže **Running Design Bridge**, a panel plugina se pojavi samo kad nešto traži tvoju pažnju.
 
 **4. Traži šta ti treba.** Na primer:
 
@@ -44,7 +44,7 @@ Sledeći put kreni od drugog koraka. Uvoz iz trećeg koraka radiš samo jednom.
 ## Dobro je znati
 
 - Svaku izmenu možeš da vratiš sa Undo u Figmi.
-- Kad zatvoriš panel, servis se sam ugasi posle tri minuta, pa ništa ne ostaje da radi.
+- Plugin zaustavljaš sa **Cancel** pored **Running Design Bridge**, ili zatvaranjem fajla. Servis se zatim sam ugasi posle tri minuta, pa ništa ne ostaje da radi.
 - Agent zna kako Figma radi, ali ne i tvoj ukus. Daj mu smernice za dizajn svog projekta, ili skill za tipografiju, boje i raspored, i on će ih primeniti.
 
 ## Više
