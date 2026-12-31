@@ -26,6 +26,7 @@ design-bridge install-skill --claude
 ```
 
 For Codex, change last line to be  `design-bridge install-skill --codex`. Keep the folder where it is: Figma loads the plugin from it.
+Alternatively, just point your coding agent to this repo and ask it to install it
 
 **2. Start it.** Open a new conversation with your agent and say: **Start Design Bridge.**
 
