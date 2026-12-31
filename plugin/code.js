@@ -924,12 +924,21 @@ async function openPage(page, context) {
 }
 /** Where a new node goes: into its parentId, or else onto the page of the batch, whatever page the person has opened since. */
 const landing = ({ parentId }, context) => parentId ? parentNode(parentId, context) : context.page;
+// A font stays loaded for the run of the plugin, so Figma is asked once for each.
+// Seen in live Figma: while its window is covered by another, each loadFontAsync takes from a second to a minute.
+const loadedFonts = new Set();
+async function loadFont(font) {
+  const key = Object(font).family + '\n' + Object(font).style;
+  if (loadedFonts.has(key)) return;
+  await figma.loadFontAsync(font);
+  loadedFonts.add(key);
+}
 async function loadFonts(target, fontName) {
-  if (fontName) { await figma.loadFontAsync(fontName); return; }
+  if (fontName) { await loadFont(fontName); return; }
   if (target.fontName === figma.mixed && target.type === 'TEXT') {
     const fonts = target.getRangeAllFontNames(0, target.characters.length);
-    for (const font of fonts) await figma.loadFontAsync(font);
-  } else if (target.fontName) await figma.loadFontAsync(target.fontName);
+    for (const font of fonts) await loadFont(font);
+  } else if (target.fontName) await loadFont(target.fontName);
 }
 const isBinding = value => isObject(value) && 'var' in value;
 /** [side, value] of each padding, from a number, [vertical, horizontal] or [top, right, bottom, left]. */
@@ -942,7 +951,7 @@ const styleId = (value, context) => value === '' ? '' : id(value, context); // '
 async function loadTextStyle(value, context) {
   const style = value ? await figma.getStyleByIdAsync(id(value, context)) : null;
   if (!style || style.type !== 'TEXT') return null; // Figma says what is wrong with the ID.
-  await figma.loadFontAsync(style.fontName);
+  await loadFont(style.fontName);
   return style;
 }
 /** Whether `source` already holds a value, as far as a compact read tells. */
@@ -1417,7 +1426,7 @@ async function operation(command, context) {
           const setter = 'setRange' + key[0].toUpperCase() + key.slice(1);
           if (key.endsWith('StyleId')) await change(target, context, () => target[setter + 'Async'](start, end, styleId(range[key], context)));
           else if (!style || !FONT_PROPS.includes(key) || !holds(style, key, range[key])) { // As in properties(): the style stays linked.
-            if (key === 'fontName') await figma.loadFontAsync(range[key]);
+            if (key === 'fontName') await loadFont(range[key]);
             const value = key === 'fills' ? await nativePaints(range[key], context) : range[key];
             await change(target, context, () => target[setter](start, end, value));
           }

@@ -340,3 +340,15 @@ test('new characters on a text with styled parts say that the parts lost their s
   const whole = await run({ op: 'batch', commands: [{ op: 'text.range', nodeId: id, ranges: [{ start: 0, end: 3, fontSize: 60 }] }, { op: 'node.update', nodeId: id, props: { characters: '€31' }, return: 'node' }] });
   assert.match(whole.data[1].warnings[0], LOST, 'also beside a full answer');
 });
+
+test('a font is asked of Figma once in a run of the plugin, however many texts use it', async () => {
+  const { figma, read, run } = open(), load = figma.loadFontAsync;
+  let asked = 0;
+  figma.loadFontAsync = font => { asked++; return load(font); };
+  await read(batch(...Array.from({ length: 5 }, (_, i) => ({ op: 'node.create', kind: 'TEXT', props: { characters: 'Text ' + i } }))));
+  await read({ op: 'node.create', kind: 'TEXT', props: { characters: 'Later' } });
+  assert.equal(asked, 1);
+  // One that Figma does not have is asked for again: it may have been installed since.
+  for (let i = 0; i < 2; i++) assert.equal((await run({ op: 'node.create', kind: 'TEXT', props: { fontName: { family: 'Missing', style: 'Regular' } } })).ok, false);
+  assert.equal(asked, 3);
+});

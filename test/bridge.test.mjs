@@ -171,7 +171,7 @@ test('plugin validates operations, cleans failed creations, resolves batch refs 
   ] });
   assert.equal(result.ok, true, result.error);
   assert.deepEqual(rangeCalls.map(c => c[0]), ['FontName', 'FontSize', 'Fills', 'TextStyleId'], 'font is set before size within a range');
-  assert.deepEqual(loadedFonts.slice(-3), [{ family: 'Inter', style: 'Regular' }, { family: 'Inter', style: 'Bold' }, { family: 'Inter', style: 'Regular' }], 'the last one belongs to the style');
+  assert.deepEqual(loadedFonts, [{ family: 'Inter', style: 'Bold' }], 'Regular, of the text and of the style, was loaded when the label was made');
   assert.equal(rangeCalls[2][3][0].color.r, 1);
   for (const ranges of [[{ start: 0, end: 12, fontSize: 1 }], [{ start: 3, end: 3 }], [{ start: 0, end: 2, opacity: 0.5 }], []]) {
     result = await run('bad-range-' + JSON.stringify(ranges), { op: 'text.range', nodeId: label.id, ranges });
