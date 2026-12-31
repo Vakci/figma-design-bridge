@@ -31,10 +31,12 @@
 - `component.instance` takes a component set, with `variant` to pick by property values. New: `instance.swap`, `instance.detach`, `component.property.update` and `component.property.delete`.
 - `style.upsert`, `variable.upsert` and `collection.upsert` take an `id` and then change only what they are given, the name included. `variable.upsert` also takes `description`, `codeSyntax` and `values` per mode, and `variables` returns the first two when they are set.
 - New: `style.delete`, `variable.delete` and `collection.delete`, each with `confirm: true`, and `page.update` for the name of a page.
-- `collection.mode` adds or renames a mode. More than one mode needs a paid Figma plan; that part is tested only on the fake and **not verified on a paid plan**. On a free account Figma's refusal is passed on as it is.
+- `collection.mode` adds or renames a mode. More than one mode needs a paid Figma plan; that part is tested only on the fake and **not verified on a paid plan**. On a free account Figma's refusal, "Limited to 1 modes only", is passed on as it is.
 - `examples/smoke.json` runs each new kind, property and operation once, on a page of its own.
 - Fixed: writing below a page that was not opened, applying a text style whose font was not loaded, and setting the width of a line.
 - A property that Figma fails to read is named in the node's `warnings`.
+- `node.update` warns when new `characters` take the styles from the parts of a text, as Figma does without a word.
+- `palette` gives the faint shades that a JPEG leaves beside its shapes back to the flat colour.
 - The agent skill lives in `skill/` and is at most 8 KB. `design-bridge install-skill --claude` or `--codex` links it into the agent's folder and replaces nothing.
 - When the bridge stops while a command runs, the CLI says that the outcome is unknown. A waiting panel gives the right reason from the first moment and no longer calls an earlier run in the same document another document.
 - English README, a short Serbian one, MIT licence, and tests on Windows, macOS and Linux with GitHub Actions.
@@ -42,9 +44,24 @@
 - A privacy scan runs with `npm test`.
 - A test holds the sizes below their limits.
 
+### 0.3 in live Figma
+
+Seen on 2026-12-31 with a free account in Figma desktop on Windows:
+
+- The plugin connects by itself, also after it restarts, and a command with the target of the earlier run is refused.
+- The reads. `get` of the starter screen at depth 2 was 4,438 bytes, against 4,437 on the fake below.
+- `colors` with `more` and `--hex`; `palette` of a node, a PNG and a JPEG, and `--points`.
+- Every operation of `examples/smoke.json`, in 0.7 s. A vector lands where its path is, so the paths of one drawing line up without `x` and `y`.
+- A failing atomic batch is taken back whole, and one Undo afterwards takes back only the batch before it. With 120 new nodes it took 7.9 s, against 7.5 s for the same batch succeeding; 480 texts took 20 s with and without `atomic`.
+- A step of the person while an atomic batch runs stays, and so does the part of the batch before it: `rolledBack: false` with `leftovers`. Undo by the person while a batch runs takes what the batch has written so far together with their own last step; the batch then fails and says `rolledBack: false`.
+- An unknown field is refused before anything changes; a set of variants stays in its section.
+- An agent that had only the skill built a pricing card with a component, an instance and the document's variables, changed two texts and checked previews in 25 commands: 4.5 KB sent, 11.6 KB received, 100 seconds.
+
+**Not seen in live Figma:** a drag held at the moment of a rollback with this plugin (with a test plugin it snapped back); the warning for new `characters` and the new wording of `TARGET_CHANGED` (the fake only); library styles; more than one variable mode; macOS and Linux, where only the tests run.
+
 ### 0.3 measured on the test fake
 
-What the CLI prints for the same document, line end included, on the fake that is rebuilt from the live captures. Live figures follow before the release. `test/budget.test.mjs` enforces the limits.
+What the CLI prints for the same document, line end included, on the fake that is rebuilt from the live captures. `test/budget.test.mjs` enforces the limits.
 
 | | 0.2.0 | Now | Limit |
 | --- | ---: | ---: | ---: |

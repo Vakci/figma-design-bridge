@@ -52,7 +52,7 @@ Exit code 1 with JSON on stdout is a batch that stopped: it holds `completed` an
 
 ## Partial text styling
 
-Offsets come from the current `characters`. Change the copy first, then the range:
+New `characters` give the whole text the style of its first character (the answer warns), and offsets come from the current `characters`. Change the copy first, then send the ranges:
 
 ```json
 {"op":"batch","commands":[

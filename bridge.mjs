@@ -158,7 +158,7 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
         const command = await body(req);
         if (!command || typeof command.op !== 'string' || command.op.length > 100) throw new Error('Command needs an op');
         if (!job && !active()) return reply(res, 503, { error: 'Open Design Bridge in Figma and connect first' });
-        if (req.headers['x-expect-client'] !== targetOf(client.clientId)) return reply(res, 409, { error: `The target code does not belong to the connected document, ${JSON.stringify(client.document)}. Nothing was sent. Run design-bridge status and confirm the document before using its target.`, code: 'TARGET_CHANGED', document: client.document });
+        if (req.headers['x-expect-client'] !== targetOf(client.clientId)) return reply(res, 409, { error: `The target code is from another document or an earlier run of the plugin; ${JSON.stringify(client.document)} is connected now. Nothing was sent. Run design-bridge status and confirm the document before using its target.`, code: 'TARGET_CHANGED', document: client.document });
         if (job) return reply(res, 409, { error: 'A command is still pending. Inspect status; do not retry a mutation.', id: job.id });
         if (rotating) return reply(res, 409, { error: 'The connection key is being replaced. Nothing was sent.' });
         const id = randomUUID();

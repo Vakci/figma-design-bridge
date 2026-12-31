@@ -1146,8 +1146,10 @@ async function operation(command, context) {
         if (command.index !== undefined) checkIndex(command.index, parent);
         await change(target, context, () => command.index === undefined ? parent.appendChild(target) : parent.insertChild(command.index, target));
       }
+      // Seen in live Figma: new characters give the whole text the style of its first character, and nothing says so.
+      const { characters } = Object(command.props), parts = target.type === 'TEXT' && characters !== undefined && characters !== target.characters && [...RANGE_PROPS].some(key => target[key] === figma.mixed);
       await properties(target, command.props, context);
-      return brief(target);
+      return parts ? Object.assign(await brief(target), { warnings: ['characters: the parts of this text had styles of their own, and now all of it has the style of its first character. Send text.range again.'] }) : brief(target);
     }
     case 'node.delete': {
       assert(command.confirm === true, 'node.delete requires confirm: true');

@@ -194,7 +194,7 @@ An operation that changes the document answers `{ "id": … }`, plus what is nam
 | `node.flatten` | `nodeIds`, `index?`. Gives one VECTOR. |
 | `image.create` | `file`, `scaleMode?` (FILL). A rectangle with an image fill; set its size in `props`. |
 | `svg.create` | `file`, or the text in `svg`. |
-| `text.range` | `nodeId` of a text; `ranges`: `{start, end}` with any of `fontName`, `fontSize`, `fills`, `textStyleId`, `fillStyleId`, `lineHeight`, `letterSpacing`, `textCase`, `textDecoration`, `hyperlink`. |
+| `text.range` | `nodeId` of a text; `ranges`: `{start, end}` with any of `fontName`, `fontSize`, `fills`, `textStyleId`, `fillStyleId`, `lineHeight`, `letterSpacing`, `textCase`, `textDecoration`, `hyperlink`. New `characters` from `node.update` give the whole text the style of its first character; the answer warns, and the ranges have to be sent again. |
 
 **Components**
 

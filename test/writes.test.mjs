@@ -316,3 +316,18 @@ test('validation knows exactly the operations the plugin runs, and passes what w
   for (const commands of [starter.commands, json('fixtures/starter-batch-0.2.0.json').commands, helpers]) evaluate('validate')(JSON.parse(JSON.stringify(commands)));
   evaluate('validate')([box('a', { props: null, children: [{ kind: 'FRAME' }] }), { op: 'image.create', data: 'iVBORw==', props: { fills: 'ignored' } }, { op: 'variable.bind', nodeId: '1:1', field: 'x', variableId: null }]);
 });
+
+test('new characters on a text with styled parts say that the parts lost their styles', async () => {
+  // Seen in live Figma: a price with a large number and a small unit came back all large after its characters were changed, and the answer was ok.
+  const { read, run } = open(), LOST = /^characters: .*text\.range/;
+  const { id } = await read({ op: 'node.create', kind: 'TEXT', props: { characters: '€24 / month', fontSize: 16 } });
+  await read({ op: 'text.range', nodeId: id, ranges: [{ start: 0, end: 3, fontSize: 52 }] });
+  assert.deepEqual(await read({ op: 'node.update', nodeId: id, props: { characters: '€24 / month' } }), { id }, 'the same characters change nothing');
+  assert.deepEqual(await read({ op: 'node.update', nodeId: id, props: { x: 10 } }), { id }, 'no characters, no warning');
+  const changed = await read({ op: 'node.update', nodeId: id, props: { characters: '€29 / month' } });
+  assert.deepEqual(Object.keys(changed), ['id', 'warnings']); assert.equal(changed.warnings.length, 1); assert.match(changed.warnings[0], LOST);
+  assert.equal((await read({ op: 'get', nodeId: id, fields: ['fontSize'] })).fontSize, 52, 'all of it has the style of the first character');
+  assert.deepEqual(await read({ op: 'node.update', nodeId: id, props: { characters: '€30 / month' } }), { id }, 'a text of one style has nothing to lose');
+  const whole = await run({ op: 'batch', commands: [{ op: 'text.range', nodeId: id, ranges: [{ start: 0, end: 3, fontSize: 60 }] }, { op: 'node.update', nodeId: id, props: { characters: '€31' }, return: 'node' }] });
+  assert.match(whole.data[1].warnings[0], LOST, 'also beside a full answer');
+});
