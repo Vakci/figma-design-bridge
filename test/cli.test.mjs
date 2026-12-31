@@ -146,6 +146,16 @@ test('result prints what run would have printed', async t => {
   assert.equal(none.code, 1); assert.equal(none.out, ''); assert.match(none.err, /not found.*Read the document/);
 });
 
+for (const [how, cut] of [['stopped', socket => socket.destroy()], ['killed', socket => socket.resetAndDestroy()]]) {
+  test(`a bridge that is ${how} while a command runs: the outcome is unknown`, async t => {
+    let socket;
+    const bridge = await openCli(t, () => { cut(socket); return null; });
+    bridge.server.prependListener('request', req => { if (req.url === '/command') socket = req.socket; });
+    const { code, out, err } = await bridge.cli(['run', '-', ...target], JSON.stringify(FRAME));
+    assert.equal(code, 1); assert.equal(out, ''); assert.match(err, /^The bridge stopped while the command ran, so its outcome is unknown\. Run design-bridge start, then read the document[^\n]*\n$/);
+  });
+}
+
 test('status names a pending command and, once its plugin is gone, what to ask the person', async t => {
   const { cli, commands } = await openCli(t, () => null, { commandTimeout: 300 });
   const run = cli(['run', '-', ...target], JSON.stringify(FRAME));

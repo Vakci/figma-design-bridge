@@ -24,6 +24,8 @@ export function createClient({ dir, port = 3847 }) {
       if (response.headers.get('x-design-bridge') === VERSION) data = await response.json();
     } catch (error) {
       if (error.cause?.code === 'ECONNREFUSED') throw offline('The bridge is not running. Run design-bridge start.');
+      // It answered /status right before, so what ended the connection is that it stopped.
+      if (path === '/command' && ['ECONNRESET', 'UND_ERR_SOCKET'].includes(error.cause?.code)) throw new Error('The bridge stopped while the command ran, so its outcome is unknown. Run design-bridge start, then read the document before repeating the command.');
       throw new Error(`Port ${port} did not answer as Design Bridge (${error.cause?.code || error.name}); another program may hold it. If a command was sent, check design-bridge status before resending it.`);
     }
     if (data === undefined) {

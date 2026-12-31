@@ -20,9 +20,11 @@ const PARTS = { cornerRadius: ['topLeftRadius', 'topRightRadius', 'bottomLeftRad
 const SHOWN = 'ALWAYS SHOWN', PUBLISHED = {};
 function publish() {
   const skill = readFileSync(new URL('../skill/SKILL.md', import.meta.url), 'utf8');
-  const list = skill.match(/\n- \*\*A missing property.*\n/)[0] + skill.match(/\nDefaults:\n\n((?:- .*\n)+)/)[1];
-  for (const [, value, types, keys] of list.replace(/: on LINE/, ': `"ALWAYS SHOWN"` on LINE').replace(/on COMPONENT_SET/, '`"ALWAYS SHOWN"` on COMPONENT_SET').matchAll(/`([^`]+)`(?: on ([A-Z_, ]+))?: ([\w, ]+)/g)) {
-    for (const key of keys.trim().split(', ').flatMap(name => name === 'padding' ? PADDINGS : name)) for (const type of types ? types.split(', ') : ['*']) (PUBLISHED[key] ||= {})[type] = JSON.parse(value);
+  const list = skill.match(/\nDefaults:\n\n((?:- .*\n)+)/)[1];
+  const read = value => { try { return JSON.parse(value); } catch { return value === 'full ellipse' ? { startingAngle: 0, endingAngle: 6.2831854820251465, innerRadius: 0 } : value; } };
+  const names = name => name === 'padding' ? PADDINGS : name.includes('*') ? NODE_PROPS.filter(key => new RegExp('^' + name.replace('*', '.*') + '$').test(key)) : name;
+  for (const [, value, types, keys] of list.replace(/: on LINE/, ': `"ALWAYS SHOWN"` on LINE').replace(/on COMPONENT_SET/, '`"ALWAYS SHOWN"` on COMPONENT_SET').matchAll(/`([^`]+)`(?: on ([A-Z_, ]+))?: ([\w*, ]+)/g)) {
+    for (const key of keys.trim().split(', ').flatMap(names)) for (const type of types ? types.split(', ') : ['*']) (PUBLISHED[key] ||= {})[type] = read(value);
   }
 }
 publish();

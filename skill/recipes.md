@@ -16,7 +16,7 @@ console.log(JSON.stringify({ op: 'batch', commands }));
 ```
 
 ```sh
-node output/items.mjs | design-bridge run - --target ab12cd
+node items.mjs | design-bridge run - --target ab12cd
 ```
 
 - Windows PowerShell 5 turns non-ASCII text in a pipe into `?`. There, write the batch to a file with `writeFileSync` and run the file.
@@ -48,7 +48,7 @@ console.log(JSON.stringify({ op: 'batch', commands: [
 - `children` hold node specs, not operations. Instances and SVGs are separate commands after their parent, with `parentId: "$ref"`; a picture is an IMAGE fill of a RECTANGLE.
 - Split large batches at a dependency boundary; `$ref` does not cross batches.
 
-Exit code 1 with JSON on stdout is a batch that stopped: it holds `completed` and `refs`. Stop there; do not retry automatically. Old task scripts hold stale IDs: reuse their geometry only after inspecting the current target.
+Exit code 1 with JSON on stdout is a batch that stopped: it holds `completed` and `refs`. Send it again only if it says `rolledBack: true`. Old task scripts hold stale IDs: reuse their geometry only after inspecting the target.
 
 ## Partial text styling
 

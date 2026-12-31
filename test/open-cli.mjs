@@ -14,7 +14,7 @@ export const TARGET = 'ab12cd';
 /** `answer` gets each command the bridge delivers and returns the plugin's result, or null to never report. */
 export async function openCli(t, answer, options) {
   const dir = mkdtempSync(join(tmpdir(), 'design-bridge-')), { server, token } = createBridge(options);
-  const self = { dir, commands: [], requests: [], answers: [] }; // answers: bytes of each reply to a command
+  const self = { dir, server, commands: [], requests: [], answers: [] }; // answers: bytes of each reply to a command
   await writeSession(dir, token);
   server.prependListener('request', (req, res) => {
     const { end } = res;

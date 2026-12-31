@@ -53,7 +53,7 @@
     if (response.status === 204) return null;
     if (response.ok) return response.json();
     const failure = await response.json().catch(() => ({}));
-    throw Object.assign(new Error(failure.error || 'HTTP ' + response.status), { status: response.status, document: failure.document });
+    throw Object.assign(new Error(failure.error || 'HTTP ' + response.status), { status: response.status, document: failure.document, pending: failure.pending });
   }
   // Ends early when the user presses a button.
   function pause(ms) {
@@ -61,7 +61,11 @@
     return new Promise(resolve => { const timer = setTimeout(resolve, ms); wake = () => { clearTimeout(timer); resolve(); }; });
   }
   const longer = delay => Math.min(delay * 2, 5000);
-  function showWaiting(reason) { show('Another document is connected', 'Connected: ' + other + '\n' + (reason || 'This panel connects when that document disconnects.')); }
+  function showWaiting(unfinished, refusal) {
+    // The same name is most often an earlier run in this document, but it can be another file.
+    show(other === documentInfo.document ? 'Another run of this plugin is connected' : 'Another document is connected', 'Connected: ' + other + '\n' + (refusal
+      || (unfinished ? 'Its command has not finished yet, so this panel waits. "Use this document" works once that command ends or times out.' : 'This panel connects when that document disconnects.')));
+  }
 
   // While another document holds the connection, look before connecting. Resolves to whether to connect now.
   async function mayConnect() {
@@ -70,7 +74,7 @@
     // A command that outlived its deadline leaves `connected` false, but its document may still be working on it.
     if (now.connected || now.pending) {
       other = now.client.document;
-      showWaiting(now.pending && 'Its command has not finished yet, so this panel waits. "Use this document" works once that command ends or times out.');
+      showWaiting(now.pending);
       await pause(5000);
       return false;
     }
@@ -95,7 +99,7 @@
       } catch (error) {
         connected = false;
         if (error.status === 401) { wanted = false; other = null; ending = ['The connection key has changed', RUN_AGAIN]; }
-        else if (error.status === 409 && error.document !== undefined) { other = error.document; showWaiting(force && error.message); await pause(5000); }
+        else if (error.status === 409 && error.document !== undefined) { other = error.document; showWaiting(error.pending, force && error.message); await pause(5000); }
         else {
           show(error.status ? 'Reconnecting…' : 'The service is not running. Retrying…', error.status ? error.message : 'Start it with design-bridge start.');
           await pause(delay);

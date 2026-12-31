@@ -253,6 +253,16 @@ test('a waiting panel connects by itself after the first disconnects, and only a
   await until(() => /Connected: One/.test(second.text()), 'second waits again');
 });
 
+test('a waiting panel does not call an earlier run in the same document another document', async t => {
+  const bridge = await setup(t);
+  await bridge.connect(A, 'One');
+  await bridge.poll(A);
+  const again = openPanel(t, { bridge, document: 'One' });
+  again.settings();
+  await until(() => !again.element('takeover').hidden, 'waits');
+  assert.match(again.text(), /^Another run of this plugin is connected\nConnected: One\nThis panel connects/);
+});
+
 test('a waiting panel connects after the other plugin is closed', async t => {
   const bridge = await setup(t), first = openPanel(t, { bridge, document: 'One' });
   first.settings();
@@ -481,10 +491,9 @@ test('a panel opened after the timeout of a command waits, and the late result i
   fresh.settings();
   await until(() => fresh.delays.length || fresh.connected(), 'answer to the first attempt');
   assert.equal(fresh.count('/connect'), 1); assert.equal(fresh.connected(), false);
-  assert.match(fresh.text(), /Another document is connected\nConnected: One/);
+  assert.match(fresh.text(), /Another document is connected\nConnected: One\n.*has not finished yet/, 'the reason from the first moment');
   assert.equal(fresh.element('takeover').hidden, false);
   assert.equal(await fresh.tick(), 5000);
-  await until(() => /has not finished yet/.test(fresh.text()), 'reason');
   finish();
   await until(async () => !(await bridge.status()).pending, 'result');
   assert.deepEqual((await bridge.call('/result/' + id)).result, { ok: true, data: 7 });

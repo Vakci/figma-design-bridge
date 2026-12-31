@@ -31,6 +31,8 @@ test('the answer to the starter batch: at most 8% of 0.2.0', async t => {
   within('answer', bytes(out.replaceAll('"=', '"')), 1723);
 });
 
+test('the skill: at most 8 KB', () => { within('skill', bytes(readFileSync(path('../skill/SKILL.md'))), 8192); });
+
 test('the starter batch itself, written without indentation', () => { within('request', bytes(JSON.stringify(starter)), 6100); });
 
 test('the answer to a starter batch that was taken back: at most 400 bytes', async t => {

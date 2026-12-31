@@ -98,8 +98,8 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
         if (typeof info.clientId !== 'string' || info.clientId.length > 100 || !info.clientId) throw new Error('Missing clientId');
         // An expired command may still report, so only a click in the new panel (takeover) gives up on it.
         if (client && client.clientId !== info.clientId && (active() || job)) {
-          if (job && !job.expired) return reply(res, 409, { error: 'Another Figma document is running a command. Try again when it finishes.', document: client.document });
-          if (info.takeover !== true) return reply(res, 409, { error: 'Another Figma document is connected', document: client.document });
+          if (job && !job.expired) return reply(res, 409, { error: 'Another Figma document is running a command. Try again when it finishes.', document: client.document, pending: true });
+          if (info.takeover !== true) return reply(res, 409, { error: 'Another Figma document is connected', document: client.document, pending: !!job });
         }
         abandonExpired();
         closePoll();
