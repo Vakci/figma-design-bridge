@@ -472,25 +472,33 @@ async function differences({ before }) {
   return result;
 }
 // Undo takes the newest step, whoever made it, and what a person does while a batch runs ends the step the batch is in.
-// So an atomic batch leaves marks in the undo history, as plugin data that neither the person nor a read sees. The key holds `start` from the
-// first operation on, and `end` from right before the undo, which makes the newest step the plugin's. What it holds after the undo tells what
-// went: still `end`, nothing; `start`, only what followed a step of the person; `found`, the value from before the batch, all of it.
+// So an atomic batch leaves marks in the undo history, as plugin data that neither the person nor a read sees. The key holds `start`, new before
+// each operation, and `end` from right before the undo, which makes the newest step the plugin's. What it holds after the undo tells what
+// went: still `end`, nothing; a `start`, only what followed a step of the person; `found`, the value from before the batch, all of it.
 const MARK = 'atomic';
 let marks = 0;
 const newMark = () => Date.now() + '.' + ++marks; // The time, because a batch that never finished leaves its mark in the document.
 const readMark = () => figma.root.getPluginData(MARK);
 const writeMark = value => figma.root.setPluginData(MARK, value);
 function startMark() {
-  const start = newMark(), mark = { found: readMark(), start, end: undefined };
-  writeMark(start);
+  const mark = { found: readMark(), id: newMark(), start: undefined, end: undefined, broken: false };
+  writeMark(mark.start = mark.id + ':0');
   return mark;
 }
+/** Before each further operation, a new `start`: an Undo of the person that takes any part of the batch takes a mark with it, and the next look finds that. */
+function renewMark(mark) {
+  try {
+    if (readMark() !== mark.start) mark.broken = true;
+    const next = mark.id + ':' + ++marks;
+    writeMark(next); mark.start = next;
+  } catch (_) { /* One look less: the next one, or the end, still finds what an Undo took. */ }
+}
 /** What the key holds, undefined when it cannot be read. A value of this batch is replaced by the one from before it. */
-function takeMark({ found, start, end }) {
+function takeMark({ found, id }) {
   let now;
   try {
     now = readMark();
-    if (now === start || now === end) writeMark(found);
+    if (typeof now === 'string' && now.startsWith(id + ':')) writeMark(found);
   } catch (_) { /* Whoever compares the value tells. */ }
   return now;
 }
@@ -503,12 +511,12 @@ async function rollback(context) {
   let before, after;
   try { before = readMark(); } catch (_) { /* Then nothing is known about it. */ }
   try {
-    writeMark(mark.end = newMark());
+    writeMark(mark.end = mark.id + ':end');
     // No await between these. Seen in live Figma: undo with changes still uncommitted also takes back the step before them.
     try { figma.commitUndo(); figma.triggerUndo(); } finally { after = takeMark(mark); }
   } catch (_) { /* The marks and the comparison tell. */ }
   // A start mark that is gone before the undo was not taken by it, but by an Undo of the person.
-  const whole = before === start && after === found, leftovers = await differences(context);
+  const whole = !mark.broken && before === start && after === found, leftovers = await differences(context);
   let undone = whole && !leftovers.length;
   // New nodes land on the open page, so a batch that is sent again has to start from the same one, unless the person has moved on.
   if (undone && context.opened) {
@@ -519,7 +527,7 @@ async function rollback(context) {
   // Last, with no await after it: Redo by the person during the waits above brings the batch back, and its mark with it.
   const last = takeMark(mark);
   context.undone = undone && last === found;
-  return { leftovers, split: before !== undefined && before !== start || after === start || whole && last !== undefined && last !== found };
+  return { leftovers, split: mark.broken || before !== undefined && before !== start || after !== mark.end && typeof after === 'string' && after.startsWith(mark.id + ':') || whole && last !== undefined && last !== found };
 }
 function openPage(page, context) {
   context.opened = { from: context.opened ? context.opened.from : figma.currentPage.id, to: page.id };
@@ -1128,8 +1136,8 @@ async function execute(command) {
   try {
     if (mutating) figma.commitUndo();
     if (atomic) context.mark = startMark();
-    for (; index < commands.length; index++) results.push(await operation(commands[index], context));
-    return Object.assign({ ok: true, data: command.op === 'batch' ? results : results[0], refs: context.refs }, atomic && takeMark(context.mark) !== context.mark.start && { warnings: ['The document was changed by Undo while the batch ran. Inspect it before using these ids.'] });
+    for (; index < commands.length; index++) { if (atomic && index) renewMark(context.mark); results.push(await operation(commands[index], context)); }
+    return Object.assign({ ok: true, data: command.op === 'batch' ? results : results[0], refs: context.refs }, atomic && (takeMark(context.mark) !== context.mark.start || context.mark.broken) && { warnings: ['The document was changed by Undo while the batch ran. Inspect it before using these ids.'] });
   } catch (error) {
     const failure = { ok: false, error: error && error.message ? error.message : String(error), failedIndex: index };
     if (context.mark) {

@@ -235,6 +235,15 @@ both('Undo by the person in the middle of a batch that succeeds is a warning', a
   }
 });
 
+both('Undo by the person that takes a later part of a batch that succeeds is a warning too', async merged => {
+  const { run, figma, fake, person, mine, box, title, card } = await open('works', merged);
+  meanwhile(figma, 'getNodeByIdAsync', id => id === box.id && marks(fake), () => person(() => { mine.x = 50; }));
+  meanwhile(figma, 'getNodeByIdAsync', id => id === title.id && marks(fake), () => fake.personUndo());
+  const result = await run(atomic(create('FRAME', { ref: 'f' }), update(box.id, { name: 'x' }), update(title.id, { name: 'y' }), update(card.id, { name: 'z' })));
+  assert.equal(result.ok, true); assert.equal(box.name, 'Box', 'their Undo took this write, and the start of the batch stayed');
+  assert.deepEqual(result.warnings, UNDONE); assert.equal(marks(fake), undefined);
+});
+
 test('Redo by the person while the rollback compares, or puts the open page back, brings the batch back and ends in rolledBack false', async () => {
   for (const wait of ['getNodeByIdAsync', 'setCurrentPageAsync']) {
     const { run, figma, fake, text } = await open(), home = figma.currentPage; let other, undone = false;
@@ -267,12 +276,14 @@ test('plugin data that throws never hides the error of the batch, and never give
     replace(figma.root, member, original => (...args) => { if (++calls === nth || calls > nth && !once) { threw = true; throw new Error('NO DATA'); } return original(...args); });
     const result = await run(atomic(create('FRAME'), update(text.id, { name: text.name }), ...(fails ? [FAILS] : [])));
     if (!threw) continue;
-    thrown++; assert.ok(!result.rolledBack, label);
+    // One throw at the new mark before a later operation costs one look, and the next look makes up for it.
+    const renewal = once && nth > 1 && nth <= (fails ? 3 : 2);
+    thrown++; if (!renewal) assert.ok(!result.rolledBack, label); else if (result.rolledBack && undo === 'works') assert.ok(same(fake.document(), before), label);
     if (nth === 1) { // The mark of the start: the batch does not begin.
       assert.match(result.error, /NO DATA/, label); assert.equal(result.failedIndex, 0, label); assert.ok(same(fake.document(), before), label);
     } else if (fails) {
-      assert.match(result.error, /Node not found: 9:9/, label); assert.equal(result.mayHaveChanges, true, label); assert.ok(!('recovery' in result), label + ': nobody edited the document');
-    } else { assert.equal(result.ok, true, label); assert.deepEqual(result.warnings, member === 'getPluginData' ? UNDONE : undefined, label); }
+      assert.match(result.error, /Node not found: 9:9/, label); assert.equal(result.mayHaveChanges, !result.rolledBack, label); assert.ok(!('recovery' in result), label + ': nobody edited the document');
+    } else { assert.equal(result.ok, true, label); assert.deepEqual(result.warnings, member === 'getPluginData' && !renewal ? UNDONE : undefined, label); }
   }
   assert.ok(thrown > 30, String(thrown));
 });
@@ -474,15 +485,16 @@ both(`${RUNS} random batches`, async (merged, t) => {
     ];
     const commands = Array.from({ length: 1 + rnd(5) }, () => pick(make)());
     if (rnd(presses ? 2 : 8)) commands.push(pick([FAILS, update(any(), { opacity: 5 }), update(text.id, { fontName: MISSING })]));
-    const before = fake.document(), at = new Set(Array.from({ length: rnd(presses ? 7 : 3) }, () => 1 + rnd(presses ? 25 : 45))), log = [], page = figma.currentPage; let waits = 0, start, lost = false;
+    const before = fake.document(), at = new Set(Array.from({ length: rnd(presses ? 7 : 3) }, () => 1 + rnd(presses ? 25 : 45))), log = [], page = figma.currentPage; let waits = 0, lost = false, unsure = false;
     const acts = presses ? ['nudge', 'undo', 'redo', 'page'] : ['nudge', 'nudge', 'box'], root = () => JSON.stringify(marks(fake));
     for (const name of ['getNodeByIdAsync', 'getStyleByIdAsync', 'loadFontAsync']) replace(figma, name, original => async value => {
       if (at.has(++waits)) {
         const act = pick(acts), [node, key] = act !== 'box' || box.removed ? [mine, 'x'] : [box, 'y'];
-        if (start === undefined) start = root();
+        const was = root();
         if (act === 'undo') fake.personUndo(); else if (act === 'redo') fake.personRedo(); else if (act === 'page') await figma.setCurrentPageAsync(pick([page, other]));
         else person(() => { node[key] = 100 + waits; });
-        lost = start !== undefined && root() !== start; // Their Undo went to before the batch.
+        // An Undo that took a mark took a part of the batch with it. After a Redo that brought one back, either answer is right.
+        if (root() !== was) { if (act === 'undo') lost = true; else unsure = true; }
         before.get(node.id).props[key] = node[key]; // What they did belongs to the document that has to come back.
         log.push([act, waits, name, value]);
       }
@@ -494,7 +506,7 @@ both(`${RUNS} random batches`, async (merged, t) => {
     if (log.length) assert.ok(kept(mine), 'a step of the person is gone: ' + label);
     if (result.ok) {
       assert.equal(marks(fake), undefined, label); tally.succeeded++;
-      assert.deepEqual(result.warnings, lost ? UNDONE : undefined, label); if (lost) tally['warned of Undo']++;
+      if (!unsure) assert.deepEqual(result.warnings, lost ? UNDONE : undefined, label); if (result.warnings) tally['warned of Undo']++;
       if (!log.length && !same(after, before)) { fake.personUndo(); assert.ok(same(fake.document(), before), 'more than one step: ' + label); }
       continue;
     }
