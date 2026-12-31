@@ -46,6 +46,7 @@
 - A privacy scan runs with `npm test`.
 - A test holds the sizes below their limits.
 - The starter example and the React example are in English.
+- The mark is a suspension bridge drawn in pixels, in the panel and as the tab icon of the React example. The wordmark of the starter is text only: as a vector the mark would add about 800 bytes to its request.
 
 ### 0.3 in live Figma
 
@@ -62,7 +63,7 @@ Seen on 2026-12-31 with a free account in Figma desktop on Windows:
 - `palette` with `harmony` and `base`: a logo as PNG and as JPEG, whose second colour stands unchanged in two of the sets, a node, a colour alone, a near-black navy as the base, a black and white logo (the warning), a base that is too pale (refused), and `--harmony` before the file together with `--count 1`.
 - The batch of `paletteCommands`, 8 operations that make 90 nodes with 42 texts, under a page that was not open and with Figma's window covered by another: 0.6 s, and 0.7 s with `atomic`. The set has `Harmony` with the six rules and the instance is on the rule that was asked for. Before fonts were asked for once the same batch took 36 s, with `atomic` it had not answered after half an hour, and 20 frames without text took 0.2 s. The times above for texts are from before that change.
 
-**Not seen in live Figma:** a click on `Harmony` in Figma's panel for a set that `paletteCommands` built (seen for one built by hand from the same commands); a logo on a pale field and one with two shades of a hue, which the tests cover; a drag held at the moment of a rollback with this plugin (with a test plugin it snapped back); the warning for new `characters` and the new wording of `TARGET_CHANGED` (the fake only); library styles; more than one variable mode; macOS and Linux, where only the tests run.
+**Not seen in live Figma:** the English starter; the new mark in the panel (seen in a browser, in the dark and the light theme); a click on `Harmony` in Figma's panel for a set that `paletteCommands` built (seen for one built by hand from the same commands); a logo on a pale field and one with two shades of a hue, which the tests cover; a drag held at the moment of a rollback with this plugin (with a test plugin it snapped back); the warning for new `characters` and the new wording of `TARGET_CHANGED` (the fake only); library styles; more than one variable mode; macOS and Linux, where only the tests run.
 
 ### 0.3 measured on the test fake
 
@@ -70,7 +71,7 @@ What the CLI prints for the same document, line end included, on the fake that i
 
 | | 0.2.0 | Now | Limit |
 | --- | ---: | ---: | ---: |
-| Starter batch, request (24, now 20 operations) | 7,041 | 5,984 | 6,100 |
+| Starter batch, request (24, now 20 operations) | 7,041 | 5,979 | 6,100 |
 | Starter batch, answer | 21,542 | 1,287 | 1,723 |
 | Starter batch, answer when it was taken back | | 119 | 400 |
 | `get` of the screen, depth 2 (16 nodes) | 25,049 | 4,437 | 4,880 |

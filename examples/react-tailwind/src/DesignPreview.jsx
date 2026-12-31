@@ -21,7 +21,7 @@ export function DesignPreview({ primaryVariant = 'primary', primaryLabel = "Let'
   return (
     <article data-design-preview data-figma-id="5:20" className="flex w-full max-w-[1040px] flex-col items-start gap-8 rounded-3xl bg-paper px-6 py-8 text-ink sm:px-10 lg:px-14 lg:py-12">
       <header className="flex w-full flex-wrap items-center justify-between gap-3">
-        <p className="whitespace-pre text-base leading-[1.3] font-medium"><span aria-hidden="true">↔</span>{'  DESIGN BRIDGE'}</p>
+        <p className="text-base leading-[1.3] font-medium">DESIGN BRIDGE</p>
         <p className="text-xs leading-[1.3] font-medium">01 / WORKING TOGETHER</p>
       </header>
 

@@ -21,7 +21,7 @@
   {"op":"component.variants","componentIds":["$primary","$secondary"],"ref":"buttons","props":{"name":"Bridge / Button","x":1180,"y":80,"layoutMode":"VERTICAL","primaryAxisSizingMode":"AUTO","counterAxisSizingMode":"AUTO","padding":24,"itemSpacing":16,"fills":["#E8EBE5"]}},
   {"op":"node.create","kind":"FRAME","ref":"screen","props":{"name":"Design Bridge / Starter","x":80,"y":80,"width":1040,"height":760,"layoutMode":"VERTICAL","primaryAxisSizingMode":"AUTO","counterAxisSizingMode":"FIXED","padding":[48,56],"itemSpacing":32,"cornerRadius":24,"fills":["$paper"]},"children":[
     {"kind":"FRAME","props":{"name":"Header","layoutMode":"HORIZONTAL","width":928,"height":32,"primaryAxisSizingMode":"FIXED","counterAxisSizingMode":"AUTO","primaryAxisAlignItems":"SPACE_BETWEEN","counterAxisAlignItems":"CENTER","fills":[]},"children":[
-      {"kind":"TEXT","props":{"name":"Wordmark","characters":"↔  DESIGN BRIDGE","textStyleId":"$body","fills":["#172622"],"textAutoResize":"WIDTH_AND_HEIGHT","fontName":{"family":"Inter","style":"Medium"}}},
+      {"kind":"TEXT","props":{"name":"Wordmark","characters":"DESIGN BRIDGE","textStyleId":"$body","fills":["#172622"],"textAutoResize":"WIDTH_AND_HEIGHT","fontName":{"family":"Inter","style":"Medium"}}},
       {"kind":"TEXT","props":{"name":"Edition","characters":"01 / WORKING TOGETHER","textStyleId":"$caption","fills":["#172622"],"textAutoResize":"WIDTH_AND_HEIGHT"}}
     ]},
     {"kind":"FRAME","props":{"name":"Intro","layoutMode":"VERTICAL","primaryAxisSizingMode":"AUTO","counterAxisSizingMode":"AUTO","itemSpacing":18,"fills":[]},"children":[
