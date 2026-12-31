@@ -166,6 +166,32 @@ test('fromRaw rebuilds the live-captured starter screen', { skip: existsSync(liv
   assert.deepEqual(names, ['Style=Primary', 'Style=Secondary']);
 });
 
+// Captured live from a batch that makes one of each. Ignored: the IDs. Nothing else depends on the document: on an empty page every node is at 0, 0.
+test('new nodes read raw like those captured from live Figma', async () => {
+  const captured = json('fixtures/fresh-nodes-raw.json'), plugin = loadPlugin(createFake()), made = (kind, ref, props) => ({ op: 'node.create', kind, ref, props });
+  const { ok, error, refs } = await plugin.run({ op: 'batch', commands: [
+    { op: 'page.create', name: 'Fresh nodes', ref: 'page' },
+    ...['FRAME', 'RECTANGLE', 'ELLIPSE', 'TEXT', 'COMPONENT', 'LINE', 'VECTOR', 'SECTION'].map(kind => made(kind, kind.toLowerCase())),
+    made('FRAME', 'autoLayout', { layoutMode: 'VERTICAL' }), made('TEXT', 'textWithCharacters', { characters: 'Sample' }),
+    { op: 'component.instance', componentId: '$component', ref: 'instance' }, made('LINE', 'wideLine', { width: 200 })
+  ] });
+  assert.equal(ok, true, error);
+  const { page, ...nodes } = refs;
+  assert.deepEqual(Object.keys(nodes), Object.keys(captured));
+  const named = ({ id, parentId, mainComponent, ...raw }, own, ids) => {
+    assert.equal(id, own); assert.equal(parentId, ids.page);
+    return { ...raw, ...(mainComponent && { mainComponent: { ...mainComponent, id: mainComponent.id === ids.component } }) };
+  };
+  const live = { page: captured.frame.parentId, component: captured.component.id };
+  for (const [ref, id] of Object.entries(nodes)) assert.deepEqual(named(await rawGet(plugin, id), id, refs), named(captured[ref], captured[ref].id, live), ref);
+});
+
+test('an Auto Layout frame says how it is sized under two names', () => {
+  const { figma } = createFake(), frame = figma.createFrame(), names = () => [frame.layoutSizingHorizontal, frame.primaryAxisSizingMode, frame.layoutSizingVertical, frame.counterAxisSizingMode];
+  frame.layoutMode = 'HORIZONTAL'; assert.deepEqual(names(), ['HUG', 'AUTO', 'FIXED', 'FIXED']);
+  frame.primaryAxisSizingMode = 'FIXED'; frame.layoutSizingVertical = 'HUG'; assert.deepEqual(names(), ['FIXED', 'FIXED', 'HUG', 'AUTO']);
+});
+
 test('an instance refuses a synchronous mainComponent read', async () => {
   const { figma } = createFake(), component = figma.createComponent(), instance = component.createInstance();
   assert.throws(() => instance.mainComponent, /getMainComponentAsync/);

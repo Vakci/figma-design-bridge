@@ -46,7 +46,10 @@ for (const [name, raw] of FIXTURES) {
       if (fills === 'MIXED') await own.read({ op: 'text.range', nodeId: id, ranges: textSegments });
       const written = await own.raw(id);
       for (const key of ['fills', 'strokes', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft']) if (key in source) close(written[key], source[key], `${source.name}.${key}`);
-      if (textSegments) close(written.textSegments.map(part => [part.characters, part.fontName, part.fills]), source.textSegments.map(part => [part.characters, part.fontName, part.fills]), source.name);
+      if (textSegments) { // Fonts by name: Figma adds the place on the axes of a variable font, which the hand-written edge cases do not have.
+        const [now, then] = [written, source].map(item => item.textSegments.map(({ characters, fontName: { family, style }, fills }) => [characters, family, style, fills]));
+        close(now, then, source.name);
+      }
       paints += source.fills.length + source.strokes.length;
     }
     assert.ok(paints > 10);

@@ -42,11 +42,12 @@ for (const kind of words('LINEAR RADIAL ANGULAR DIAMOND')) PAINT_KEYS['GRADIENT_
 const EFFECT_KEYS = { DROP_SHADOW: words('color offset radius visible blendMode'), LAYER_BLUR: ['radius', 'visible'] };
 EFFECT_KEYS.INNER_SHADOW = EFFECT_KEYS.DROP_SHADOW; EFFECT_KEYS.BACKGROUND_BLUR = EFFECT_KEYS.LAYER_BLUR;
 
-// Which property exists on which node type follows plugin-api.d.ts of @figma/plugin-typings 1.143.0.
-const solid = (r, g = r, b = r) => [{ type: 'SOLID', visible: true, opacity: 1, blendMode: 'NORMAL', color: { r, g, b }, boundVariables: {} }];
+// Which property exists on which node type follows plugin-api.d.ts of @figma/plugin-typings 1.143.0. The values of a new node are
+// those of fixtures/fresh-nodes-raw.json, captured live; GROUP, BOOLEAN_OPERATION, COMPONENT_SET and the styles are not in it.
+const solid = (gray, more) => [{ type: 'SOLID', visible: true, opacity: 1, blendMode: 'NORMAL', color: { r: gray, g: gray, b: gray }, boundVariables: {}, ...more }];
 const all = (keys, value) => Object.fromEntries(keys.map(key => [key, value]));
-const SCENE = { name: '', x: 0, y: 0, width: 100, height: 100, visible: true, locked: false, ...all(words('minWidth maxWidth minHeight maxHeight componentPropertyReferences'), null), boundVariables: {}, resolvedVariableModes: {} };
-const LAYER = { ...SCENE, rotation: 0, opacity: 1, blendMode: 'PASS_THROUGH', effects: [], layoutAlign: 'INHERIT', layoutGrow: 0, layoutPositioning: 'AUTO', layoutSizingHorizontal: 'FIXED', layoutSizingVertical: 'FIXED', effectStyleId: '', isMask: false, maskType: 'ALPHA', constrainProportions: false };
+const SCENE = { name: '', x: 0, y: 0, width: 100, height: 100, visible: true, locked: false, componentPropertyReferences: null, boundVariables: {}, resolvedVariableModes: {} };
+const LAYER = { ...SCENE, ...all(words('minWidth maxWidth minHeight maxHeight'), null), rotation: 0, opacity: 1, blendMode: 'PASS_THROUGH', effects: [], layoutAlign: 'INHERIT', layoutGrow: 0, layoutPositioning: 'AUTO', layoutSizingHorizontal: 'FIXED', layoutSizingVertical: 'FIXED', effectStyleId: '', isMask: false, maskType: 'ALPHA', constrainProportions: false };
 const GEOMETRY = { fills: [], strokes: [], strokeWeight: 1, strokeAlign: 'INSIDE', strokeJoin: 'MITER', dashPattern: [], fillStyleId: '', strokeStyleId: '' };
 const CORNER = { cornerRadius: 0 };
 const BOX = { ...CORNER, ...all(CORNERS, 0) };
@@ -54,10 +55,11 @@ const PINNED = { constraints: { horizontal: 'MIN', vertical: 'MIN' } };
 const SHAPE = { ...LAYER, ...GEOMETRY, strokeCap: 'NONE' };
 const FRAME = {
   ...SHAPE, ...PINNED, ...BOX, ...all(SIDES, 1), fills: solid(1), clipsContent: true, layoutMode: 'NONE', primaryAxisSizingMode: 'AUTO', counterAxisSizingMode: 'FIXED', primaryAxisAlignItems: 'MIN', counterAxisAlignItems: 'MIN',
-  ...all(words('paddingTop paddingRight paddingBottom paddingLeft itemSpacing'), 0), counterAxisSpacing: null, layoutWrap: 'NO_WRAP', layoutGrids: [], gridStyleId: '', strokesIncludedInLayout: false, itemReverseZIndex: false
+  ...all(words('paddingTop paddingRight paddingBottom paddingLeft itemSpacing'), 0), counterAxisSpacing: 0, layoutWrap: 'NO_WRAP', layoutGrids: [], gridStyleId: '', strokesIncludedInLayout: false, itemReverseZIndex: false
 };
-const FONT = { fontName: { family: 'Inter', style: 'Regular' }, fontSize: 12, lineHeight: { unit: 'AUTO' }, letterSpacing: { unit: 'PERCENT', value: 0 }, paragraphSpacing: 0, paragraphIndent: 0, textCase: 'ORIGINAL', textDecoration: 'NONE' };
+const FONT = { fontName: { family: 'Inter', style: 'Regular', variationSettings: { slnt: 0, wght: 400 } }, fontSize: 12, lineHeight: { unit: 'AUTO' }, letterSpacing: { unit: 'PERCENT', value: 0 }, paragraphSpacing: 0, paragraphIndent: 0, textCase: 'ORIGINAL', textDecoration: 'NONE' };
 const TEXT = { ...FONT, characters: '', textAlignHorizontal: 'LEFT', textAlignVertical: 'TOP', textAutoResize: 'WIDTH_AND_HEIGHT', textStyleId: '', textTruncation: 'DISABLED', maxLines: null, hyperlink: null };
+const ROUNDED = { cornerRadius: 2, ...all(CORNERS, 2) };
 const GRAY = solid(Math.fround(217 / 255));
 const STYLE = { name: '', description: '' };
 const styleSetters = words('setFillStyleIdAsync setStrokeStyleIdAsync');
@@ -73,16 +75,16 @@ const kind = (family, props, members) => ({ family, props, members: new Set(memb
 const KINDS = {
   DOCUMENT: kind('node', { name: 'Untitled' }, [...NODE.filter(key => !['clone', 'exportAsync'].includes(key)), ...CONTAINER]),
   PAGE: kind('node', { name: 'Page' }, [...NODE, ...CONTAINER, 'loadAsync', 'selection']),
-  SECTION: kind('node', { ...SCENE, ...GEOMETRY, ...BOX, name: 'Section', fills: solid(1) }, [...SCENE_MEMBERS, ...styleSetters, ...CONTAINER]),
+  SECTION: kind('node', { ...SCENE, ...GEOMETRY, ...ROUNDED, name: 'Section', width: 496, height: 496, fills: solid(Math.fround(68 / 255)), strokes: solid(1, { opacity: Math.fround(0.1) }) }, [...SCENE_MEMBERS, ...styleSetters, ...CONTAINER]),
   GROUP: kind('node', { ...LAYER, name: 'Group' }, [...LAYER_MEMBERS, ...CONTAINER]),
   BOOLEAN_OPERATION: kind('node', { ...SHAPE, ...CORNER, name: 'Union', fills: GRAY }, [...SHAPE_MEMBERS, ...CONTAINER]),
   RECTANGLE: kind('node', { ...SHAPE, ...PINNED, ...BOX, ...all(SIDES, 1), name: 'Rectangle', fills: GRAY }, SHAPE_MEMBERS),
   ELLIPSE: kind('node', { ...SHAPE, ...PINNED, ...CORNER, name: 'Ellipse', fills: GRAY }, SHAPE_MEMBERS),
-  VECTOR: kind('node', { ...SHAPE, ...PINNED, ...CORNER, name: 'Vector' }, SHAPE_MEMBERS),
-  LINE: kind('node', { ...SHAPE, ...PINNED, name: 'Line', height: 0, strokes: solid(0) }, SHAPE_MEMBERS),
-  TEXT: kind('node', { ...SHAPE, ...PINNED, ...TEXT, name: 'Text', height: 15, fills: solid(0) }, TEXT_MEMBERS),
+  VECTOR: kind('node', { ...SHAPE, ...PINNED, ...CORNER, name: 'Vector', strokes: solid(0), strokeAlign: 'CENTER' }, SHAPE_MEMBERS),
+  LINE: kind('node', { ...SHAPE, ...PINNED, name: 'Line', height: 0, strokes: solid(0), strokeAlign: 'CENTER' }, SHAPE_MEMBERS),
+  TEXT: kind('node', { ...SHAPE, ...PINNED, ...TEXT, name: 'Text', width: 0, height: 15, fills: solid(0), strokeAlign: 'OUTSIDE' }, TEXT_MEMBERS),
   FRAME: kind('node', { ...FRAME, name: 'Frame' }, FRAME_MEMBERS),
-  COMPONENT: kind('node', { ...FRAME, name: 'Component', fills: [] }, [...COMPONENT_MEMBERS, 'variantProperties', 'createInstance']),
+  COMPONENT: kind('node', { ...FRAME, name: 'Component', fills: solid(1, { visible: false }), clipsContent: false, componentPropertyReferences: {} }, [...COMPONENT_MEMBERS, 'variantProperties', 'createInstance']),
   COMPONENT_SET: kind('node', { ...FRAME, name: 'Component set', fills: [] }, COMPONENT_MEMBERS),
   INSTANCE: kind('node', { ...FRAME, name: 'Instance', isExposedInstance: false, componentProperties: {}, variantProperties: null }, [...FRAME_MEMBERS, 'mainComponent', 'getMainComponentAsync', 'setProperties']),
   PAINT_STYLE: kind('style', { ...STYLE, paints: [] }, words('id type remove')),
@@ -287,6 +289,7 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
     if (NULLABLE_NUMBERS.includes(key)) return value === null || Number.isFinite(value) ? value : invalid();
     if (['lineHeight', 'letterSpacing'].includes(key)) measure(key, value);
     if (key === 'opacity' && !(value >= 0 && value <= 1)) invalid();
+    if (key === 'fontName') return variation(value);
     if (sample === undefined || sample === null) return typeof value === 'object' ? value : invalid();
     if (value === null || Array.isArray(sample) !== Array.isArray(value) || typeof value !== typeof sample || typeof value === 'number' && !Number.isFinite(value)) invalid();
     return value;
@@ -315,9 +318,10 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
     if ((key === 'x' || key === 'y') && isGroup(state)) shift(state, key === 'x' ? value - props.x : 0, key === 'y' ? value - props.y : 0);
     if (state.kind === 'TEXT' && key === 'name') state.autoRename = false; // Also for the name it already has.
     if (key.startsWith('layoutSizing') && value === 'FILL') { // From memory: a parent cannot hug a child that fills it.
-      const parent = live(state.parent), primary = (parent.props.layoutMode === 'VERTICAL') === (key === 'layoutSizingVertical');
-      parent.props[primary ? 'primaryAxisSizingMode' : 'counterAxisSizingMode'] = 'FIXED';
+      const parent = live(state.parent);
+      for (const [name, mode] of axes(parent)) if (name === key) { parent.props[mode] = 'FIXED'; sizing(parent, mode); }
     }
+    const turned = key === 'layoutMode' && value !== props.layoutMode;
     props[key] = value;
     const touched = [key, ...(LINKED[key] || [])].filter(name => name in props);
     for (const name of touched) { props[name] = value; if (props.boundVariables) delete props.boundVariables[name]; }
@@ -330,12 +334,33 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
       if (FONT_PROPS.includes(key)) props.textStyleId = '';
       if (state.segments) { for (const segment of state.segments) for (const range of RANGE) if (props[range] !== mixed) segment[range] = copy(props[range]); settle(state); }
     }
+    if (turned || key !== 'layoutMode') sizing(state, key);
+    if (turned && value !== 'NONE') props.strokesIncludedInLayout = true;
+    if (key === 'characters' && value) {
+      if (state.autoRename) props.name = value;
+      // shortcut: 7 per character, as in the captured "Sample", and only for a text that has no width yet; measure when a test needs hugged sizes.
+      if (!props.width) { props.width = 7 * value.length; moved(); }
+    }
     if (key === 'x' || key === 'y') moved();
+  }
+  /** An Auto Layout frame has two names for how it is sized: [layoutSizing…, …AxisSizingMode], first along its direction, then across. */
+  function axes({ props: { layoutMode } }) {
+    const [along, across] = layoutMode === 'VERTICAL' ? ['layoutSizingVertical', 'layoutSizingHorizontal'] : ['layoutSizingHorizontal', 'layoutSizingVertical'];
+    return ['HORIZONTAL', 'VERTICAL'].includes(layoutMode) ? [[along, 'primaryAxisSizingMode'], [across, 'counterAxisSizingMode']] : [];
+  }
+  /** After a write to one of the names, brings the other in line. */
+  function sizing({ props }, key) {
+    for (const [name, mode] of axes({ props })) {
+      if (key === name) props[mode] = props[name] === 'HUG' ? 'AUTO' : 'FIXED';
+      else if (key === mode || key === 'layoutMode' && props[name] !== 'FILL') props[name] = props[mode] === 'AUTO' ? 'HUG' : props[name] === 'HUG' ? 'FIXED' : props[name];
+    }
   }
 
   // --- text: `segments` exists only while some range property is mixed ---
   const fontKey = font => font && FONTS[font.family] && FONTS[font.family][font.style] ? `${font.family}/${font.style}` : fail(`The font "${font && font.family} ${font && font.style}" could not be loaded`);
   const requireFont = font => { if (!loadedFonts.has(fontKey(font))) fail(`Cannot write to node with unloaded font "${font.family} ${font.style}". Please call figma.loadFontAsync({ family: "${font.family}", style: "${font.style}" }) and await the returned promise first.`); };
+  /** Inter is a variable font, and Figma names the place on its axes. shortcut: other families and italics as written, nothing captured says how they read. */
+  const variation = font => font && font.family === 'Inter' && fontKey(font) && font.style !== 'Italic' ? { variationSettings: { slnt: 0, wght: FONTS.Inter[font.style] }, ...font } : font;
   const fontsOf = state => state.props.fontName !== mixed ? [state.props.fontName] : segments(state, ['fontName']).map(segment => segment.fontName);
   const fontsReady = state => fontsOf(state).forEach(requireFont);
   function split(state) {
@@ -486,7 +511,7 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
         const expected = { characters: 'STRING', visible: 'BOOLEAN', ...FONT_PARTS }[field] || 'FLOAT';
         if (type !== expected) fail(`in setBoundVariable: "${field}" expects a ${expected} variable, received ${type}`);
         if (field === 'width' || field === 'height') { state.props[field] = value; moved(); }
-        else if (field in FONT_PARTS) { if (type === 'STRING') write(state, 'fontName', { ...state.props.fontName, [field === 'fontFamily' ? 'family' : 'style']: value }); }
+        else if (field in FONT_PARTS) { if (type === 'STRING') write(state, 'fontName', { family: state.props.fontName.family, style: state.props.fontName.style, [field === 'fontFamily' ? 'family' : 'style']: value }); }
         else write(state, field, ['lineHeight', 'letterSpacing'].includes(field) ? { unit: 'PIXELS', value } : value);
         const alias = { type: 'VARIABLE_ALIAS', id };
         state.props.boundVariables = { ...state.props.boundVariables, [field]: state.kind === 'TEXT' && (field in FONT || field in FONT_PARTS) ? [alias] : alias };
@@ -607,14 +632,14 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
     createNodeFromSvg(svg) {
       if (typeof svg !== 'string' || !/<svg[\s>]/.test(svg)) fail('in createNodeFromSvg: Failed to import SVG');
       const frame = place(add('FRAME', { fills: [] }), live(current));
-      place(add('VECTOR'), frame);
+      place(add('VECTOR', { strokes: [] }), frame);
       return handle(frame.id);
     },
     // shortcut: converts in place and keeps the id, recheck against live Figma before testing id changes.
     createComponentFromNode(node) {
       const state = stateOf(node);
       if (['DOCUMENT', 'PAGE', 'COMPONENT', 'COMPONENT_SET'].includes(state.kind) || ancestor(state, up => ['COMPONENT', 'COMPONENT_SET', 'INSTANCE'].includes(up.kind))) fail('Cannot create component from node');
-      const { componentProperties, isExposedInstance, variantProperties, ...props } = state.props;
+      const { componentProperties, isExposedInstance, variantProperties, componentPropertyReferences, ...props } = state.props;
       state.props = Object.fromEntries(Object.entries({ ...copy(KINDS.COMPONENT.props), ...props }).filter(([key]) => key in KINDS.COMPONENT.props));
       state.kind = 'COMPONENT'; state.children ||= []; delete state.main; delete state.segments;
       return node;
@@ -624,7 +649,7 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
       return wrap(nodes, parent, index, 'COMPONENT_SET');
     },
     group: (nodes, parent, index) => wrap(nodes, parent, index, 'GROUP'),
-    flatten: (nodes, parent = members.currentPage, index) => wrap(nodes, parent, index, 'VECTOR'),
+    flatten: (nodes, parent = members.currentPage, index) => wrap(nodes, parent, index, 'VECTOR', { strokes: [] }),
     ungroup(node) {
       const state = stateOf(node), parent = open(live(state.parent), 'appendChild'), at = parent.children.indexOf(state.id), kids = [...state.children];
       const { x, y } = isGroup(state) ? { x: 0, y: 0 } : state.props;

@@ -162,7 +162,7 @@ test('plugin validates operations, cleans failed creations, resolves batch refs 
   const createLabel = async () => (await run('label-' + page.children.length, { op: 'node.create', kind: 'TEXT', props: { characters: 'Hello world', fontSize: 16 } })).data.id;
   const label = await figma.getNodeByIdAsync(await createLabel()), rangeCalls = [], loadedFonts = [];
   const textStyle = (await run('text-style', { op: 'style.upsert', kind: 'TEXT', name: 'Body' })).data.id;
-  spy(figma, 'loadFontAsync', font => { loadedFonts.push(font); });
+  spy(figma, 'loadFontAsync', ({ family, style }) => { loadedFonts.push({ family, style }); });
   for (const key of ['FontName', 'FontSize', 'Fills']) spy(label, 'setRange' + key, (s, e, v) => rangeCalls.push([key, s, e, v]));
   spy(label, 'setRangeTextStyleIdAsync', (s, e, v) => rangeCalls.push(['TextStyleId', s, e, v]));
   result = await run('range', { op: 'text.range', nodeId: label.id, ranges: [
