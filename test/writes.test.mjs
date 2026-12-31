@@ -319,7 +319,7 @@ test('validation knows exactly the operations the plugin runs, and passes what w
 
 test('new characters on a text with styled parts say that the parts lost their styles', async () => {
   // Seen in live Figma: a price with a large number and a small unit came back all large after its characters were changed, and the answer was ok.
-  const { read, run } = open(), LOST = /^characters: .*text\.range/;
+  const { read, run } = open(), LOST = /^characters: .*; text\.range sets them again\.$/;
   const { id } = await read({ op: 'node.create', kind: 'TEXT', props: { characters: '€24 / month', fontSize: 16 } });
   await read({ op: 'text.range', nodeId: id, ranges: [{ start: 0, end: 3, fontSize: 52 }] });
   assert.deepEqual(await read({ op: 'node.update', nodeId: id, props: { characters: '€24 / month' } }), { id }, 'the same characters change nothing');

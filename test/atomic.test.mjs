@@ -586,3 +586,18 @@ test('the check after a rollback asks Figma for no node that the batch made', as
   }
   assert.equal(asked[1], asked[0], 'the number of questions to Figma grows with the number of nodes made');
 });
+
+test('a failed batch without atomic asks Figma for none of the refs it made, and names only living nodes', async () => {
+  const asked = [];
+  for (const rows of [3, 40]) {
+    const { figma, run } = await open();
+    let lookups = 0;
+    replace(figma, 'getNodeByIdAsync', original => id => { lookups++; return original(id); });
+    const children = Array.from({ length: rows }, (_, i) => ({ kind: 'RECTANGLE', ref: 'row' + i }));
+    const { ok, error, refs } = await run({ op: 'batch', commands: [create('RECTANGLE', { ref: 'box' }), create('FRAME', { ref: 'card', children: [...children, { kind: 'TEXT', props: { fontName: MISSING } }] })] });
+    asked.push(lookups);
+    assert.equal(ok, false); assert.match(error, /Missing/); assert.deepEqual(Object.keys(refs), ['box'], rows + ' rows');
+    assert.equal((await figma.getNodeByIdAsync(refs.box)).type, 'RECTANGLE');
+  }
+  assert.equal(asked[1], asked[0], 'the number of questions to Figma grows with the number of refs');
+});

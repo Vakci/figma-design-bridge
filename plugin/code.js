@@ -517,7 +517,7 @@ async function find(command, context) {
     const source = await figma.getNodeByIdAsync(component); // null for a component of a library
     assert(!source || ['COMPONENT', 'COMPONENT_SET'].includes(source.type), 'component must be the ID of a component or component set');
   }
-  const scope = command.in === undefined ? figma.currentPage : await loadedNode(command.in, context);
+  const scope = command.in === undefined ? context.page : await loadedNode(command.in, context);
   assert('children' in scope, 'The node in "in" has no children to search');
   const matches = [], warnings = [];
   const fits = value => (!type || value.type === type) && named(value.name) && (command.text === undefined || value.type === 'TEXT' && worded(value.characters)) && (!component || value.type === 'INSTANCE');
@@ -599,18 +599,23 @@ const apart = (a, b) => a.reduce((sum, value, i) => sum + (value - b[i]) * (valu
  * Gives the pixels of soft edges back to the flat colours they lie between; without this the blends of an anti-aliased edge look like colours of their own.
  * A blend is on the line between two larger colours, and either rare or one of several steps of about the same size: a flat grey between black and
  * white stands out from the blends around it. A gradient is no edge, so more than a fifth of the picture on one line stays.
- * Shades that nobody can tell from a larger colour, as JPEG makes them, go to it too.
+ * Shades that nobody can tell from a larger colour, as JPEG makes them, go to it too. Rare ones a little further off go to the nearest flat colour, unless
+ * together they are more than a tenth of it: then they are a surface of their own.
  */
 function joinEdges(colors, total) {
   const flat = colors.filter(item => item.weight >= total * MIN_SHARE).slice(0, 12); // Each pair costs one pass over the colours.
   flat.forEach((b, last) => flat.slice(0, last + 1).forEach(a => { // Also b with itself, for its shades.
-    const shades = a === b, along = b.rgb.map((value, i) => value - a.rgb[i]), length = apart(a.rgb, b.rgb), steps = [];
+    const shades = a === b, along = b.rgb.map((value, i) => value - a.rgb[i]), length = apart(a.rgb, b.rgb), steps = [], faint = [];
     for (const item of colors) {
       if (!item.weight || item === b || item.weight > b.weight || !shades && (item.weight === b.weight || item.weight >= total * 0.05)) continue;
       const at = length && Math.min(1, Math.max(0, along.reduce((sum, value, i) => sum + value * (item.rgb[i] - a.rgb[i]), 0) / length));
       // 2 per channel; 7 for a shade under 1%: seen in live Figma, a JPEG leaves such shades beside its shapes, 2% of a logo as two near-whites.
-      if (apart(item.rgb, a.rgb.map((value, i) => value + at * along[i])) <= (shades && item.weight < total * MIN_SHARE ? 150 : 12)) steps.push({ item, end: at > 0.5 ? b : a });
+      const off = apart(item.rgb, a.rgb.map((value, i) => value + at * along[i]));
+      if (off <= 12) steps.push({ item, end: at > 0.5 ? b : a });
+      // A flat colour within 12 of this one goes to it as well, so it is no nearer home.
+      else if (shades && off <= 150 && item.weight < total * MIN_SHARE && !flat.some(other => other.weight && apart(other.rgb, item.rgb) < off && apart(other.rgb, a.rgb) > 12)) faint.push({ item, end: a });
     }
+    if (faint.reduce((sum, { item }) => sum + item.weight, 0) <= a.weight / 10) steps.push(...faint);
     const blends = steps.filter(({ item }) => shades || item.weight < total * MIN_SHARE || steps.filter(other => other.item.weight * 4 >= item.weight).length > 3);
     if (!shades && blends.reduce((sum, { item }) => sum + item.weight, 0) > total / 5) return;
     for (const { item, end } of blends) { end.weight += item.weight; item.weight = 0; }
@@ -756,16 +761,16 @@ async function observe(objectId, { kind, deep, made, node }, budget) {
 }
 /** Notes an object that the batch made. */
 function made(value, kind, context) {
-  if (context.before && !context.before.has(value.id)) context.before.set(value.id, Object.assign({ kind, made: true }, kind === 'node' && { node: value }));
+  if (!context.before.has(value.id)) context.before.set(value.id, Object.assign({ kind, made: true }, kind === 'node' && { node: value }));
   if (context.mark) renewMark(context.mark); // Making it was the write.
   return value;
 }
 /**
- * Runs one write; every write of an operation goes through here or through made(). In an atomic batch, an object that it changes and nothing
- * is known about is noted, so that it ends up as unchecked, and the mark is renewed without a wait before the write.
+ * Runs one write; every write of an operation goes through here or through made(). An object that it changes and nothing is known
+ * about is noted, so that an atomic batch counts it as unchecked, and the mark is renewed without a wait before the write.
  */
 async function change(targets, context, write) {
-  if (context.before) for (const target of [].concat(targets)) if (!context.before.has(target.id)) context.before.set(target.id, {});
+  for (const target of [].concat(targets)) if (!context.before.has(target.id)) context.before.set(target.id, {});
   const { mark } = context;
   if (mark) renewMark(mark);
   const result = write();
@@ -853,7 +858,7 @@ async function livingRefs({ refs, before }) {
   const living = {};
   for (const ref of Object.keys(refs)) {
     const value = refs[ref], kind = { S: 'style', VariableID: 'variable', VariableCollectionId: 'collection' }[value.split(':')[0]] || 'node';
-    const { node } = before && before.get(value) || {}; // As in observe(): no question to Figma about a node that the batch made.
+    const { node } = before.get(value) || {}; // As in observe(): no question to Figma about a node that the batch made.
     try { if (node ? !node.removed : await OBJECTS[kind].find(value)) living[ref] = value; } catch (_) { /* Not known to be there. */ }
   }
   return living;
@@ -1091,7 +1096,7 @@ async function operation(command, context) {
     }
     case 'tree': {
       const { depth = 3, maxNodes = 300 } = command;
-      return outline(command.nodeId === undefined ? figma.currentPage : await loadedNode(command.nodeId, context), depth, maxNodes);
+      return outline(command.nodeId === undefined ? context.page : await loadedNode(command.nodeId, context), depth, maxNodes);
     }
     case 'find': return find(command, context);
     case 'colors': {
@@ -1149,7 +1154,7 @@ async function operation(command, context) {
       // Seen in live Figma: new characters give the whole text the style of its first character, and nothing says so.
       const { characters } = Object(command.props), parts = target.type === 'TEXT' && characters !== undefined && characters !== target.characters && [...RANGE_PROPS].some(key => target[key] === figma.mixed);
       await properties(target, command.props, context);
-      return parts ? Object.assign(await brief(target), { warnings: ['characters: the parts of this text had styles of their own, and now all of it has the style of its first character. Send text.range again.'] }) : brief(target);
+      return parts ? Object.assign(await brief(target), { warnings: ['characters: the parts of this text had styles of their own, and now all of it has the style of its first character; text.range sets them again.'] }) : brief(target);
     }
     case 'node.delete': {
       assert(command.confirm === true, 'node.delete requires confirm: true');
@@ -1331,7 +1336,7 @@ async function operation(command, context) {
       const target = await loadedNode(command.nodeId, context);
       assert('children' in target && !['DOCUMENT', 'PAGE', 'COMPONENT', 'COMPONENT_SET', 'INSTANCE'].includes(target.type), 'Ungroup a GROUP, FRAME or BOOLEAN_OPERATION');
       const { id: groupId } = target, children = await change(target, context, () => figma.ungroup(target));
-      if (context.before && context.before.get(groupId).made) for (const child of children) made(child, 'node', context); // Until now they went with it.
+      if (context.before.get(groupId).made) for (const child of children) made(child, 'node', context); // Until now they went with it.
       return command.return === 'node' ? answers(children, command, context) : { id: groupId, childIds: children.map(n => n.id) };
     }
     case 'text.range': {
@@ -1642,7 +1647,7 @@ async function checkIds(ids, commands) {
   }
 }
 async function execute(command) {
-  const context = { refs: Object.create(null), bytes: 0, size: 0, textStyles: new Map(), page: figma.currentPage }; // page: the one that was open at the start, until the batch opens another.
+  const context = { refs: Object.create(null), bytes: 0, size: 0, textStyles: new Map(), before: new Map(), page: figma.currentPage }; // before: what the batch makes and changes, see record(). page: the one that was open at the start, until the batch opens another.
   const results = [], batch = isObject(command) && command.op === 'batch';
   let commands = batch ? command.commands : [command], mutating;
   if (!batch && isObject(command) && 'atomic' in command) { commands = [Object.assign({}, command)]; delete commands[0].atomic; }

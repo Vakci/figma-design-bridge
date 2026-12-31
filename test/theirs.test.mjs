@@ -52,6 +52,14 @@ test('everything a batch puts on the open page goes to the page that was open wh
   }
 });
 
+test('find and tree in a batch look at the page of the batch, not at the one the person opened since', async () => {
+  const { figma, does, home, other } = await open(), theirs = figma.createRectangle(); theirs.name = 'Button of theirs'; await other.loadAsync(); other.appendChild(theirs);
+  duringFont(figma, () => figma.setCurrentPageAsync(other));
+  const { refs, data: [, found, { tree }, context] } = await does(batch(create('TEXT', { ref: 'button', props: { name: 'Button' } }), { op: 'find', name: 'button' }, { op: 'tree', depth: 1 }, { op: 'context' }));
+  assert.deepEqual(found.matches.map(item => item.id), [refs.button]); assert.equal(tree.split(' ')[0], home.id);
+  assert.equal(context.page.id, other.id, 'context says what the person has open');
+});
+
 test('a batch that opens a page goes on there, and a view the person left alone follows the selection', async () => {
   const { figma, does, home, other, node } = await open(); let shown = 0; figma.viewport.scrollAndZoomIntoView = () => { shown++; };
   duringFont(figma, () => figma.setCurrentPageAsync(home));

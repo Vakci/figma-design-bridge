@@ -147,6 +147,23 @@ test('the faint shades that a JPEG leaves beside its shapes go to the flat colou
   assert.deepEqual(quantize([...fill(900, CREAM), ...fill(100, shade(5, 5, 5))]).map(item => item.hex), [shown(CREAM), shown(shade(5, 5, 5))]);
 });
 
+test('a noisy surface near a flat colour is a colour of its own, not the shades of that one', () => {
+  let seed = 7;
+  const random = () => (seed = seed * 48271 % 2147483647) / 2147483647, noise = most => Math.round((random() + random() + random() - 1.5) / 1.5 * most);
+  const noisy = (count, pixel, most) => Array.from({ length: count }, () => pixel.map(value => Math.min(255, value + noise(most))));
+  const white = [255, 255, 255], card = [248, 248, 248], ink = [20, 20, 20], dark = [17, 17, 17], raised = [24, 24, 24];
+  assert.deepEqual(quantize([...fill(2703, white), ...fill(164, ink), ...noisy(1229, card, 3)]), [{ hex: shown(white), share: 0.66 }, { hex: shown(card), share: 0.3 }, { hex: shown(ink), share: 0.04 }]);
+  for (const most of [2, 3]) assert.deepEqual(quantize([...fill(2458, dark), ...noisy(1638, raised, most)]), [{ hex: shown(dark), share: 0.6 }, { hex: shown(raised), share: 0.4 }], 'noise of ' + most);
+});
+
+test('a faint shade goes to the nearest flat colour', () => {
+  const gray = value => [value, value, value], near = quantize([...fill(600, gray(240)), ...fill(300, gray(229)), ...fill(91, INK), ...fill(9, gray(233))]);
+  assert.deepEqual(near.map(item => item.share), [0.6, 0.31, 0.09]);
+  // A flat colour that goes to the larger one itself is no nearer home, so the shades behind it go to the larger one too.
+  const shade = (...offset) => CREAM.map((value, i) => value + offset[i]), cool = [[-6, 0, 9], [-5, 0, 8], [-6, 1, 9], [-7, 0, 9]].flatMap(offset => fill(9, shade(...offset)));
+  assert.deepEqual(quantize([...fill(659, CREAM), ...fill(25, shade(-2, 0, 2)), ...fill(150, INK), ...fill(130, RED), ...cool]).map(item => item.share), [0.72, 0.15, 0.13]);
+});
+
 test('transparent pixels do not count, and an empty or tiny picture is no error', () => {
   assert.deepEqual(quantize([...fill(90, [255, 0, 0, 0]), ...fill(10, RED)]), [{ hex: shown(RED), share: 1 }]);
   assert.deepEqual(quantize(fill(10, [0, 0, 0, 0])), []); assert.deepEqual(quantize([]), []);
