@@ -66,8 +66,9 @@ Seen on 2026-12-31 with a free account in Figma desktop on Windows:
 - The batch of `paletteCommands`, 8 operations that make 90 nodes with 42 texts, under a page that was not open and with Figma's window covered by another: 0.6 s, and 0.7 s with `atomic`. The set has `Harmony` with the six rules and the instance is on the rule that was asked for. Before fonts were asked for once the same batch took 36 s, with `atomic` it had not answered after half an hour, and 20 frames without text took 0.2 s. The times above for texts are from before that change.
 - `examples/starter.json` with its English texts, on a new page: 20 operations in 0.5 s, and the screen is 1040×705 as it was with the Serbian ones.
 - The mark in the panel, in Figma's dark theme. The light theme was seen in a browser only.
+- The service ending itself: the owner closed the panel, and the process ended with code 0 three minutes later and freed the port. The 10 minutes without any panel and the hour for an unanswered command were not waited for.
 
-**Not seen in live Figma:** the service ending itself after the panel is closed; a click on `Harmony` in Figma's panel for a set that `paletteCommands` built (seen for one built by hand from the same commands); a logo on a pale field and one with two shades of a hue, which the tests cover; a drag held at the moment of a rollback with this plugin (with a test plugin it snapped back); the warning for new `characters` and the new wording of `TARGET_CHANGED` (the fake only); library styles; more than one variable mode; macOS and Linux, where only the tests run.
+**Not seen in live Figma:** a click on `Harmony` in Figma's panel for a set that `paletteCommands` built (seen for one built by hand from the same commands); a logo on a pale field and one with two shades of a hue, which the tests cover; a drag held at the moment of a rollback with this plugin (with a test plugin it snapped back); the warning for new `characters` and the new wording of `TARGET_CHANGED` (the fake only); library styles; more than one variable mode; macOS and Linux, where only the tests run.
 
 ### 0.3 measured on the test fake
 
