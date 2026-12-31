@@ -10,7 +10,7 @@
   "bin": { "design-bridge": "cli.mjs" },
   "scripts": {
     "start": "node cli.mjs start",
-    "test": "node --test test/*.test.mjs skill/scripts/*.test.mjs",
+    "test": "node --test --test-timeout=120000 test/*.test.mjs skill/scripts/*.test.mjs",
     "figma": "node cli.mjs",
     "demo": "node cli.mjs run examples/starter.json"
   }

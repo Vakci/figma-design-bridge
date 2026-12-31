@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { inlineFiles } from '../inline.mjs';
 import { createFake, loadPlugin } from './fake-figma.mjs';
 import { openCli, TARGET } from './open-cli.mjs';
@@ -237,7 +237,9 @@ test('export writes the format of the file name and prints only the path', async
 });
 
 test('a relative path is printed as it was given', async t => {
-  const { cli, dir, read, shape } = await openLive(t), { id } = shape(40, 40), photo = await read({ op: 'image.create', data: base64(jpg()) }), near = relative(process.cwd(), dir);
+  const { cli, dir, read, shape } = await openLive(t), { id } = shape(40, 40), photo = await read({ op: 'image.create', data: base64(jpg()) }), home = process.cwd(), near = basename(dir);
+  // From the folder above it: the temporary folder can be on another drive than the checkout, as on GitHub's Windows runner, and then no relative path leads to it.
+  process.chdir(dirname(dir)); t.after(() => process.chdir(home));
   for (const [command, node, name, saved = name] of [['export', id, 'a.png'], ['preview', id, 'new/b.png'], ['image', photo.id, 'c.jpg'], ['image', photo.id, 'new/d.png', 'new/d.png.jpg']]) {
     const { code, out, err } = await cli([command, node, near + '/' + name, ...target]);
     assert.equal(code, 0, err); assert.equal(out, near + '/' + saved + '\n'); assert.ok(existsSync(join(dir, saved)));
