@@ -97,7 +97,7 @@ A command can create, change and delete layers, styles and variables, but it can
 - A batch holds up to 200 operations and 500 new nodes. A picture may have 5 MB, an SVG 1 MB, and a whole answer 8 MB.
 - A free Figma account is enough. More than one variable mode needs a paid plan, and that part has not been tried on one.
 - Not possible: prototype interactions, publishing a library, FigJam and Slides, or sending changes in code back to Figma.
-- `palette` counts the pixels of a small copy of the picture. A JPEG with thin text gives several near-whites, text that covers under 1% of the picture is missing, and four or more small flat tones between two larger colors can be taken for a soft edge. For vector artwork use `colors`, which is exact. A picture in black, white and grey has no color to build a harmony on; give a `base`.
+- `palette` counts the pixels of a small copy of the picture. A JPEG with thin text gives several near-whites, text that covers under 1% of the picture is missing, and four or more small flat tones between two larger colors can be taken for a soft edge. For vector artwork use `colors`, which is exact. A harmony needs a color that is not too pale, too dark or too grey, in the picture or as `base`; a picture without one gives a warning.
 
 ### When a batch fails
 
@@ -172,7 +172,7 @@ An operation that changes the document answers `{ "id": … }`, plus what is nam
 | `find` | One or more of `name`, `type`, `text`, `component`; `in?` a node, `0:0` for all pages; `limit?` up to 500 (50). |
 | `get` | `nodeId`, `depth?` 0–5 (2), at most 500 descendants. Leaves out defaults, which the skill lists. `fields?` picks properties by name; `raw?: true` gives everything in Figma's own form. `vectorPaths` comes only when `fields` names it. |
 | `colors` | `nodeId`, `maxNodes?` up to 5000. Each color with its uses, variables, styles and number of unbound uses, three of its `nodes` and, as `more`, how many others. With `hex?` that one color, with up to 500 nodes. |
-| `palette` | `nodeId` or `file`; `count?` 1–16 (6); `points?` `[[x, y]]` in percent. Main colors of a picture, or of a node as it looks. `harmony?`: `true`, or one of `monochromatic`, `analogous`, `complementary`, `split-complementary`, `triad` and `square`, adds six colors for each of them, built on `base?`, a hex color, or else on the largest color of the picture. With `base` alone no picture is needed. |
+| `palette` | `nodeId` or `file`; `count?` 1–16 (6); `points?` `[[x, y]]` in percent. Main colors of a picture, or of a node as it looks. `harmony?`: `true`, or one of `monochromatic`, `analogous`, `complementary`, `split-complementary`, `triad` and `square`, adds six colors for each of them, built on `base?`, a hex color, or else on the largest color of the picture that is strong enough and not a pale background. The picture's other colors are never changed, and one that fits a rule stands in its set. With `base` alone no picture is needed. |
 | `styles`, `variables`, `fonts` | `query?`, a part of the name; `fonts` requires it and gives at most 100 families. |
 | `export` | `nodeId`, `format?` PNG, JPG, SVG or PDF; for PNG and JPG `scale?` 0.1–4 or `max?`, the longer side in pixels, which only shrinks. Gives base64 `data`; `design-bridge export` and `preview` write a file. |
 | `image.get` | `nodeId`, `index?` of the fill. The `hash` and the original picture as base64 `data`; `design-bridge image` writes a file. |

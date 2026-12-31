@@ -55,7 +55,10 @@ function parse(action, args) {
   if (!NOT_JSON.includes(action)) options.pretty = { type: 'boolean' };
   if (!NO_TARGET.includes(action)) options.target = { type: 'string' };
   if (args.at(-1) === '--wait') args = [...args, '60'];
-  if (options.harmony) args = args.map((arg, i) => arg === '--harmony' && (args[i + 1] || '-')[0] === '-' ? '--harmony=' : arg); // Its value may be missing.
+  if (options.harmony) { // Its value may be missing; a file or an ID after it is not one.
+    const end = args.includes('--') ? args.indexOf('--') : args.length;
+    args = args.map((arg, i) => arg === '--harmony' && i < end && !/^[a-z][a-z-]*$/.test(args[i + 1] || '') ? '--harmony=' : arg);
+  }
   let parsed;
   try { parsed = parseArgs({ args, options, allowPositionals: true }); }
   catch (error) {

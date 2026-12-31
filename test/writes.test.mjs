@@ -229,6 +229,15 @@ test('a line takes a width, with or without its height 0; other nodes still need
   assert.match((await run({ op: 'node.create', kind: 'RECTANGLE', props: { height: 0 } })).error, /props\.height: found 0; needs a number above 0/);
 });
 
+test('a command that ends in an error outside its operations is answered, once and for all', async () => {
+  const { fake, run } = open(), { figma } = fake, { commitUndo } = figma; let calls = 0;
+  figma.commitUndo = () => { if (++calls === 2) throw new Error('commitUndo is out of order'); commitUndo(); }; // The one after the operation.
+  const failed = { ok: false, error: 'commitUndo is out of order', mayHaveChanges: true, recovery: 'The plugin stopped outside an operation. Inspect the document before repeating it.' };
+  for (let i = 0; i < 2; i++) assert.deepEqual(JSON.parse(JSON.stringify(await run({ op: 'node.create', kind: 'FRAME' }, 'same'))), failed);
+  assert.equal(figma.currentPage.children.length, 1, 'the second time it only answers');
+  assert.equal((await run({ op: 'node.create', kind: 'FRAME' })).ok, true, 'and the plugin is not busy');
+});
+
 // --- validation ---
 const box = (ref, more) => ({ op: 'node.create', kind: 'FRAME', ref, ...more });
 /** Runs a batch that has to be refused before anything happens and gives its answer. */

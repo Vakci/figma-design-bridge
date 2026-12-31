@@ -40,6 +40,11 @@ test('paletteCommands makes one set that switches between the rules, and an inst
   });
 });
 
+test('paletteCommands takes the whole answer too', async () => {
+  const { harmony } = await open();
+  assert.deepEqual(paletteCommands({ colors: [{ hex: '#FFFFFF', share: 1 }], harmony }, { rule: 'square' }), paletteCommands(harmony, { rule: 'square' }));
+});
+
 test('the hex of a swatch is dark or white, whichever is easier to read', () => {
   const colors = ['#BE9070', '#4E3D31', '#FFFFFF', '#000000', '#E94E4E', '#1E7A9E'], [create] = paletteCommands({ base: '#BE9070', triad: colors, square: colors });
   assert.deepEqual(create.children[1].children.map(swatch => swatch.children[0].props.fills[0]), ['#1A1A1A', '#FFFFFF', '#1A1A1A', '#FFFFFF', '#1A1A1A', '#FFFFFF']);
@@ -60,6 +65,7 @@ test('the set can stand on a page of its own, with the instance where the user w
 test('paletteCommands says when there is nothing to switch', () => {
   const colors = Array(6).fill('#BE9070');
   for (const harmony of [undefined, { base: '#BE9070', triad: colors }]) assert.throws(() => paletteCommands(harmony), /two rules/);
-  assert.throws(() => paletteCommands({ base: '#BE9070', triad: colors, square: colors }, { rule: 'analogous' }), /analogous.*triad, square/);
+  for (const rule of ['analogous', 'constructor']) assert.throws(() => paletteCommands({ base: '#BE9070', triad: colors, square: colors }, { rule }), new RegExp(`No rule ${rule} .*triad, square`));
+  for (const answer of [{ colors: [{ hex: '#FFFFFF', share: 1 }], warnings: ['none'] }, { harmony: { base: '#BE9070', triad: colors, square: ['white'] } }]) assert.throws(() => paletteCommands(answer), /needs the harmony of a palette answer/);
   assert.equal(paletteCommands({ base: '#BE9070', analogous: colors, square: colors }).at(-1).variant.Harmony, 'Analogous', 'the first rule where there is no triad');
 });

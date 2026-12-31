@@ -670,7 +670,10 @@ function onWheel(value, from, to) {
   return a[to] + (value - a[from]) / (b[from] - a[from]) * (b[to] - a[to]);
 }
 const toWheel = hue => onWheel(hue, 1, 0), toHue = angle => onWheel((angle % 360 + 360) % 360, 0, 1);
-const chroma = rgb => Math.max(...rgb) - Math.min(...rgb), hasColor = rgb => chroma(rgb) >= 32; // Below that it is a black, white or grey.
+const chroma = rgb => Math.max(...rgb) - Math.min(...rgb);
+/** Strong enough to build a harmony on: no black, white, grey or faint tint. A near-black navy has little chroma, but is saturated. */
+const hasColor = rgb => chroma(rgb) >= 32 || chroma(rgb) >= 16 && toHsv(rgb)[1] >= 0.5;
+const isPale = rgb => { const [, s, v] = toHsv(rgb); return s < 0.25 && v > 0.8; }; // In a picture likely a tinted field behind the logo.
 const toRgb = value => { const { r, g, b } = color(value); return [r, g, b].map(part => Math.round(part * 255)); };
 /** [hue in degrees, saturation, value] of a colour as [r, g, b] of 0–255. */
 function toHsv(rgb) {
@@ -692,9 +695,9 @@ function harmonies(base, others, rules) {
   for (const rule of rules) {
     const places = HARMONIES[rule].map(offset => ({ angle: start + offset, hsv: offset ? undefined : own }));
     for (const other of others.map(toHsv)) {
-      const away = ({ angle }) => Math.abs((angle - toWheel(other[0]) + 540) % 360 - 180);
-      const place = places.filter((item, i) => !i || !item.hsv).sort((a, b) => away(a) - away(b))[0]; // The base's as well: its shades would give two equal pale colours.
-      if (!place.hsv && away(place) <= 30) place.hsv = other;
+      const angle = toWheel(other[0]), away = place => Math.abs((place.angle - angle + 540) % 360 - 180);
+      const place = places.slice().sort((a, b) => away(a) - away(b))[0]; // Also of those taken: two shades of one hue would give two equal pale colours.
+      if (!place.hsv && away(place) <= 30) Object.assign(place, { angle, hsv: other });
     }
     result[rule] = six(places.map(({ angle, hsv }) => hsv || [toHue(angle), strength, Math.max(light, 0.6)])).map(hsvHex);
   }
@@ -1163,14 +1166,16 @@ async function operation(command, context) {
         assert('width' in target, 'palette needs a node with a size and a page has none; choose a frame');
         data = figma.base64Encode(await target.exportAsync({ format: 'PNG', constraint: fitting(target, 256) }));
       }
+      let seen = [];
       if (data !== undefined) {
         const picture = await decode(data, points);
+        if (harmony) seen = quantize(picture.rgba, Math.max(count, 6)).map(item => toRgb(item.hex)).filter(hasColor); // A small `count` can leave out the colour of the logo.
         Object.assign(result, { colors: quantize(picture.rgba, count) }, points && { points: picture.points.map(([r, g, b, a]) => hex({ r: r / 255, g: g / 255, b: b / 255, a: a / 255 })) });
       }
       if (!harmony) return result;
-      const seen = (result.colors || []).map(item => toRgb(item.hex)).filter(hasColor), from = base === undefined ? seen[0] : toRgb(base);
-      if (!from) return Object.assign(result, { warnings: ['harmony: this picture has no colour to build on, only black, white or grey; give "base"'] });
-      return Object.assign(result, { harmony: harmonies(from, seen.filter(rgb => !same(rgb, from)), harmony === true ? Object.keys(HARMONIES) : [harmony]) });
+      const vivid = seen.filter(rgb => !isPale(rgb)), pool = vivid.length ? vivid : seen, from = base === undefined ? pool[0] : toRgb(base);
+      if (!from) return Object.assign(result, { warnings: ['harmony: found no colour strong enough to build on in this picture; give one as "base"'] });
+      return Object.assign(result, { harmony: harmonies(from, pool.filter(rgb => !same(rgb, from)), harmony === true ? Object.keys(HARMONIES) : [harmony]) });
     }
     case 'fonts': {
       assert(command.query !== undefined, 'fonts needs a query, a part of the family name: {"op":"fonts","query":"Inter"}');
@@ -1598,7 +1603,7 @@ function validate(commands) {
     hex: (value, field) => check(value === undefined || typeof value === 'string' && HEX.test(value), field, value, '"#RRGGBB" or "#RRGGBBAA"'),
     base: (value, field) => {
       forms.hex(value, field);
-      check(value === undefined || hasColor(toRgb(value)), field, value, 'a colour to build on, not black, white or grey');
+      check(value === undefined || hasColor(toRgb(value)), field, value, 'a colour to build on; this one is too pale, too dark or too grey');
     },
     points: (value, field) => {
       const percent = item => Number.isFinite(item) && item >= 0 && item <= 100;
@@ -1618,7 +1623,7 @@ function validate(commands) {
       else if (value === undefined && base !== undefined) {
         check(count === undefined, 'count', count, 'to be left out without a picture'); check(points === undefined, 'points', points, 'to be left out without a picture');
       }
-      else if (value === undefined) refuse('nodeId', 'missing; needs a node ID, or an image in "file" instead');
+      else if (value === undefined) refuse('nodeId', 'missing; needs a node ID, an image in "file", or for a harmony a colour in "base"');
       else image(value, field);
     },
     props: (value, field, { op, kind }) => {
@@ -1772,7 +1777,8 @@ figma.ui.onmessage = async message => {
     if (busy) { figma.ui.postMessage({ type: 'result', id: message.id, result: { ok: false, error: 'Plugin is busy' } }); return; }
     busy = true;
     try {
-      const result = await execute(message.command);
+      // Undo steps are committed outside the operations, and a command without an answer would stay pending for ever.
+      const result = await execute(message.command).catch(error => ({ ok: false, error: error && error.message ? error.message : String(error), mayHaveChanges: true, recovery: 'The plugin stopped outside an operation. Inspect the document before repeating it.' }));
       if (JSON.stringify(result).length > 1000000) {
         // The ID stays, so that its command cannot run a second time.
         if (completed.has(large)) completed.set(large, { ok: false, error: 'This answer was over 1 MB and is no longer kept. The command ran; inspect the document before repeating it.' });

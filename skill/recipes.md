@@ -54,9 +54,9 @@ Exit code 1 with JSON on stdout is a batch that stopped: it holds `completed` an
 
 `palette` with a base color gives six colors for each of six harmonies: monochromatic, analogous, complementary, split-complementary, triad, square. The base comes from:
 
-- a picture: `palette logo.png --harmony`. The largest color of the logo is the base, and its other colors keep their place unchanged. A black, white or grey logo gives none: `warnings` says so, then ask for a color or a description;
+- a picture: `palette logo.png --harmony`. The base is the largest color that is strong enough and not a pale background. The logo's other colors are never changed: one that fits a rule stands in its set, and all are in `colors`. Check `base`; if it is not the brand color, run again with the picture and `--base`. A logo with no color strong enough gives a warning: then ask for a color or a description;
 - a color the user names: `palette --base 98D8C0`;
-- a description, "warm pastel for a dog hotel": choose a base yourself and tell the user which and why, so that they can say "warmer". New colors are as strong as the base, so a pastel base gives a pastel palette.
+- a description, "warm pastel for a dog hotel": choose a base yourself and tell the user which and why, so that they can say "warmer". New colors are as strong as the base, so a pastel base gives a pastel palette. A pastel base is a soft but clear color such as `F4B98F`, not a near-white tint.
 
 `paletteCommands` turns the answer into a component that switches between the harmonies. Save all six, then print the batch:
 

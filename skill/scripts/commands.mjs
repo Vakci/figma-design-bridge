@@ -25,14 +25,15 @@ function ink(hex) {
 }
 
 /**
- * Commands that turn the `harmony` of a palette answer into a component set with one variant per rule, ref `palette`, and an instance of it,
+ * Commands that turn a palette answer, or its `harmony`, into a component set with one variant per rule, ref `palette`, and an instance of it,
  * ref `paletteInstance`. The user switches Harmony on the instance. `set` and `instance` say where each goes: { parentId, x, y }.
  */
-export function paletteCommands(harmony, { name = 'Palette', rule, set = {}, instance = {} } = {}) {
-  const { base, ...sets } = harmony || {}, rules = Object.keys(sets), title = key => key[0].toUpperCase() + key.slice(1);
-  if (rules.length < 2) throw new Error('paletteCommands needs the harmony of a palette answer with two rules or more; ask for all of them with "harmony": true');
+export function paletteCommands(answer, { name = 'Palette', rule, set = {}, instance = {} } = {}) {
+  const { base, ...sets } = answer?.harmony || answer || {}, rules = Object.keys(sets), title = key => key[0].toUpperCase() + key.slice(1);
+  const isSet = value => Array.isArray(value) && value.every(hex => /^#([0-9a-f]{6}|[0-9a-f]{8})$/i.test(hex));
+  if (rules.length < 2 || !rules.every(key => isSet(sets[key]))) throw new Error('paletteCommands needs the harmony of a palette answer with two rules or more; ask for all of them with "harmony": true');
   if (rule === undefined) rule = sets.triad ? 'triad' : rules[0];
-  if (!sets[rule]) throw new Error(`No rule ${rule} in this harmony; it has ${rules.join(', ')}`);
+  if (!rules.includes(rule)) throw new Error(`No rule ${rule} in this harmony; it has ${rules.join(', ')}`);
   const label = (name, characters, fontSize, fill) => text(undefined, characters, { name, fontSize, fills: [fill], textAutoResize: 'WIDTH_AND_HEIGHT' });
   const swatch = hex => frame(undefined, { name: hex, width: 156, height: 295, padding: 12, primaryAxisSizingMode: 'FIXED', primaryAxisAlignItems: 'MAX', fills: [hex] }, [label('Hex', hex, 12, ink(hex))]);
   const row = colors => frame(undefined, { name: 'Swatches', layoutMode: 'HORIZONTAL', primaryAxisSizingMode: 'AUTO', cornerRadius: 12, clipsContent: true }, colors.map(swatch));
