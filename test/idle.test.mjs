@@ -1,5 +1,5 @@
 // The service ends itself when nobody needs it. The clock and the check of the bridge move only when a test says so;
-// the last test but one runs a real process with short durations.
+// the tests of a real process run it with short durations.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -25,10 +25,10 @@ async function until(check, what) {
   for (const end = performance.now() + 5000; performance.now() < end; await new Promise(setImmediate)) { const value = await check(); if (value) return value; }
   assert.fail('Never happened: ' + what);
 }
-const caller = (port, token) => async (path, data, { signal, target } = {}) => {
+const caller = (port, token) => async (path, data, { signal, target, headers } = {}) => {
   const response = await fetch(`http://127.0.0.1:${port}${path}`, {
     method: data === undefined ? 'GET' : 'POST', signal, body: data === undefined ? undefined : JSON.stringify(data),
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(target && { 'X-Expect-Client': target }) }
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(target && { 'X-Expect-Client': target }), ...headers }
   });
   const text = await response.text();
   return { ...(text && JSON.parse(text)), code: response.status };
@@ -41,7 +41,7 @@ function pass(t, ms) { for (let left = ms; left > 0; left -= 5 * SECOND) t.mock.
 async function setup(t, options) {
   holdClock(t);
   const token = randomBytes(32).toString('hex'), lines = [], polls = [];
-  const { server } = createBridge({ token, idle: { first: 10 * MINUTE, panel: 3 * MINUTE }, log: line => lines.push(line), ...options });
+  const { server } = createBridge({ token, idle: { first: 10 * MINUTE, panel: 3 * MINUTE, command: HOUR }, log: line => lines.push(line), ...options });
   server.prependListener('request', req => { if (req.url.startsWith('/next')) polls.push(req); });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => stop(server));
@@ -109,10 +109,50 @@ test('a delivered command keeps the service up until its result arrives, also af
   await bridge.connect();
   const command = bridge.command(), { id } = await bridge.next();
   assert.equal((await command).code, 504);
-  pass(t, HOUR);
+  pass(t, 59 * MINUTE);
   assert.ok(bridge.up()); assert.equal((await bridge.call('/status')).connected, false);
   assert.equal((await bridge.call('/result', { clientId: PANEL, id, result: { ok: true } })).code, 200);
   bridge.waits(3 * MINUTE + 30 * SECOND); // The panel that reported counts as connected for 30 s.
+});
+
+test('a delivered command that is never answered keeps the service up for an hour, and then the 3 minutes run', async t => {
+  const bridge = await setup(t, { commandTimeout: 50 });
+  await bridge.connect();
+  const command = bridge.command();
+  await bridge.next();
+  assert.equal((await command).code, 504);
+  pass(t, HOUR - SECOND);
+  assert.ok(bridge.up());
+  bridge.waits(3 * MINUTE + SECOND);
+});
+
+test('a result that arrives after that hour, before the end, is still accepted and stored', async t => {
+  const bridge = await setup(t, { commandTimeout: 50 });
+  await bridge.connect();
+  const command = bridge.command(), { id } = await bridge.next();
+  assert.equal((await command).code, 504);
+  pass(t, HOUR + 2 * MINUTE);
+  assert.deepEqual((await bridge.call('/status')).pending, { id, delivered: true }, 'the hold ends, not the command');
+  assert.equal((await bridge.call('/result', { clientId: PANEL, id, result: { ok: true, data: 'late' } })).code, 200);
+  assert.deepEqual((await bridge.call('/result/' + id)).result, { ok: true, data: 'late' });
+  bridge.waits(3 * MINUTE + 30 * SECOND);
+});
+
+test('a request with the key starts the wait again; one with a wrong key or without one does not', async t => {
+  for (const [name, headers] of [['key'], ['wrong key', { Authorization: 'Bearer ' + '0'.repeat(64) }], ['no key', { Authorization: '' }]]) await t.test(name, async t => {
+    const bridge = await setup(t);
+    await (await bridge.panel())();
+    pass(t, 2 * MINUTE);
+    assert.equal((await bridge.call('/status', undefined, { headers })).code, headers ? 401 : 200);
+    bridge.waits(headers ? MINUTE : 3 * MINUTE);
+  });
+});
+
+test('before any panel a request with the key starts the 10 minutes again', async t => {
+  const bridge = await setup(t);
+  pass(t, 9 * MINUTE);
+  assert.equal((await bridge.call('/status')).code, 200);
+  bridge.waits(10 * MINUTE, NO_PANEL);
 });
 
 test('a command nobody collected keeps the service up until it is given up', async t => {
@@ -120,7 +160,7 @@ test('a command nobody collected keeps the service up until it is given up', asy
   await bridge.connect();
   const command = bridge.command();
   await until(async () => (await bridge.call('/status')).pending, 'command');
-  pass(t, HOUR);
+  pass(t, 59 * MINUTE);
   assert.ok(bridge.up()); assert.equal((await bridge.call('/status')).pending.delivered, false);
   assert.match((await command).error, /did not collect/);
   bridge.waits(3 * MINUTE);
@@ -180,27 +220,43 @@ test('start ends by itself without a word about the key, frees the port and leav
   assert.equal((await caller(again.address().port, token)('/status')).code, 200);
 });
 
-test('a real process ends by itself with code 0, without a panel and after one', { timeout: 20000 }, async t => {
+/** `start` in a process of its own. */
+function run(t, dir, idle, port = 0) {
   const code = `import { start } from ${JSON.stringify(new URL('../bridge.mjs', import.meta.url).href)};
-    await start({ dir: process.argv[1], port: 0, idle: JSON.parse(process.argv[2]) });`;
-  for (const [idle, line] of [[{ first: 300, panel: 60000 }, /^No panel connected in /m], [{ first: 60000, panel: 300 }, /^No panel for /m]]) {
-    const dir = folder(t), child = spawn(process.execPath, ['--input-type=module', '-e', code, dir, JSON.stringify(idle)], { stdio: ['ignore', 'pipe', 'inherit'] });
-    t.after(() => child.kill());
-    const closed = once(child, 'close');
-    let out = '';
-    child.stdout.setEncoding('utf8').on('data', text => { out += text; });
+    await start({ dir: process.argv[1], idle: JSON.parse(process.argv[2]), port: Number(process.argv[3]) });`;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', code, dir, JSON.stringify(idle), String(port)], { stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => child.kill());
+  const self = { child, closed: once(child, 'close'), out: '' };
+  child.stdout.setEncoding('utf8').on('data', text => { self.out += text; });
+  self.port = () => until(() => /listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(self.out)?.[1], 'start');
+  return self;
+}
+
+test('a real process ends by itself with code 0, without a panel and after one', { timeout: 20000 }, async t => {
+  for (const [idle, line] of [[{ first: 300, panel: MINUTE, command: HOUR }, /^No panel connected in /m], [{ first: MINUTE, panel: 300, command: HOUR }, /^No panel for /m]]) {
+    const dir = folder(t), service = run(t, dir, idle);
     if (idle.panel === 300) {
-      const port = await until(() => /listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(out)?.[1], 'start'), token = await readSession(dir), call = caller(port, token), cut = new AbortController();
+      const port = await service.port(), call = caller(port, await readSession(dir)), cut = new AbortController();
       await call('/connect', { clientId: PANEL, document: 'Doc' });
       const held = call('/next?clientId=' + PANEL, undefined, { signal: cut.signal });
       await new Promise(resolve => setTimeout(resolve, 1000));
-      assert.equal(child.exitCode, null, 'the panel keeps it up');
+      assert.equal(service.child.exitCode, null, 'the panel keeps it up');
       cut.abort(); await assert.rejects(held);
     }
-    assert.deepEqual(await closed, [0, null]);
-    assert.match(out, line);
-    assert.ok(!out.includes(await readSession(dir)));
+    assert.deepEqual(await service.closed, [0, null]);
+    assert.match(service.out, line);
+    assert.ok(!service.out.includes(await readSession(dir)));
   }
+});
+
+test('a second start on the port of a running service says so, exits 0 and gives it a full wait more', { timeout: 20000 }, async t => {
+  const dir = folder(t), idle = { first: 3000, panel: 200, command: HOUR }, service = run(t, dir, idle), port = await service.port();
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  const began = performance.now(), second = run(t, dir, idle, port);
+  assert.deepEqual(await second.closed, [0, null]);
+  assert.match(second.out, /^Design Bridge is already running on [^\n]+\n$/);
+  assert.deepEqual(await service.closed, [0, null]);
+  assert.ok(performance.now() - began >= idle.first, 'ended ' + (performance.now() - began) + ' ms after the second start');
 });
 
 test('a bridge without the option never ends itself', async t => {

@@ -6,8 +6,8 @@ import { createClient, MAX_BODY, targetOf, VERSION } from './client.mjs';
 import { loadOrCreateToken, newToken, readSession, repairKeyFile, writeSession } from './session.mjs';
 
 const MINUTE = 60000;
-/** How long `start` stays up without a panel: `first` when none has connected yet, `panel` after one has gone. */
-const IDLE = { first: 10 * MINUTE, panel: 3 * MINUTE };
+/** How long `start` stays up without a panel: `first` when none has connected yet, `panel` after one has gone. An unanswered command counts as a panel for `command`. */
+const IDLE = { first: 10 * MINUTE, panel: 3 * MINUTE, command: 60 * MINUTE };
 const origins = new Set(['null', 'https://www.figma.com', 'https://figma.com']);
 const reply = (res, code, data) => {
   if (!res.destroyed && !res.writableEnded) {
@@ -36,7 +36,7 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
   let job = null;
   let rotating = false;
   let met = false; // A panel has connected in this run.
-  let idleSince = null; // Also cleared by whatever can begin and end between two checks.
+  let idleSince = null; // Every request with the key clears it.
   const history = new Map();
   let large; // ID of the one answer over 1 MB that the history keeps.
   let secret;
@@ -85,7 +85,7 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
     const timer = setInterval(() => {
       const now = Date.now(), late = Math.abs(now - last - every) > 30000; // The computer slept: the panel needs a moment to poll again.
       last = now;
-      if (active() || job || rotating) { idleSince = null; return; }
+      if (active() || rotating || (job && now - job.since < idle.command)) { idleSince = null; return; }
       if (idleSince === null || late) idleSince = now;
       const wait = met ? idle.panel : idle.first;
       if (now - idleSince < wait) return;
@@ -111,6 +111,7 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
     if (req.method === 'OPTIONS') return reply(res, 204);
     if (!secret) return reply(res, 503, { error: 'Design Bridge is starting. Try again.' });
     if (!authenticated(req)) return reply(res, 401, { error: 'Invalid connection key' });
+    idleSince = null; // Whoever asks is about to need the service: `start` on a held port, or `status --wait`.
     try {
       const url = new URL(req.url, `http://${hosts[0]}`);
       if (req.method === 'GET' && url.pathname === '/status') {
@@ -128,14 +129,12 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
         closePoll();
         client = { clientId: info.clientId, document: String(info.document || '').slice(0, 200), page: String(info.page || '').slice(0, 200), seen: Date.now() };
         met = true;
-        idleSince = null;
         return reply(res, 200, { connected: true });
       }
       if (req.method === 'GET' && url.pathname === '/next') {
         if (!client || url.searchParams.get('clientId') !== client.clientId) return reply(res, 409, { error: 'Connect this document first' });
         if (poll) return reply(res, 409, { error: 'A poll is already active' });
         client.seen = Date.now();
-        idleSince = null;
         abandonExpired(); // A panel polls only when it holds no command, so this one was lost on the way.
         const waiting = { response: res, timer: setTimeout(() => {
           if (poll === waiting) poll = null;
@@ -174,7 +173,7 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
         catch (error) {
           await onRotate(token).catch(() => {}); // Best effort: the files may already hold part of the new key.
           return reply(res, 500, { error: 'The new key could not be saved: ' + error.message });
-        } finally { rotating = false; idleSince = null; }
+        } finally { rotating = false; }
         useToken(next);
         closePoll();
         client = null;
@@ -188,7 +187,7 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
         if (job) return reply(res, 409, { error: 'A command is still pending. Inspect status; do not retry a mutation.', id: job.id });
         if (rotating) return reply(res, 409, { error: 'The connection key is being replaced. Nothing was sent.' });
         const id = randomUUID();
-        job = { id, clientId: client.clientId, command, response: res, delivered: false, timer: setTimeout(() => {
+        job = { id, clientId: client.clientId, command, response: res, since: Date.now(), delivered: false, timer: setTimeout(() => {
           if (!job || job.id !== id) return;
           if (!job.delivered) { finish({ ok: false, error: 'Plugin did not collect the command; no changes made' }); return; }
           // Keep a delivered job until its result arrives or its panel is gone. Retrying could duplicate a design.

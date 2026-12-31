@@ -617,7 +617,7 @@ test('the panel connects by itself when a key is present, and asks for a new run
   assert.equal(panel.requests[0].headers.Authorization, 'Bearer ' + token);
   const empty = openPanel(t, { token: '', fetch: refused });
   empty.settings(); empty.press('connect'); await turn();
-  assert.match(empty.text(), /key is missing\nRun design-bridge start in a terminal, then run this plugin again/);
+  assert.match(empty.text(), /key is missing\nAsk your agent to start Design Bridge, or run design-bridge start\. Then run this plugin again\./);
   assert.equal(empty.requests.length, 0); assert.equal(empty.element('connect').disabled, false);
 });
 
