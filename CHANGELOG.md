@@ -6,7 +6,7 @@
 - The plugin connects by itself. The key is persistent, is no longer printed, and `design-bridge rotate` replaces it. Run `rotate` once after upgrading, because 0.2.0 printed the key.
 - Every command except `status` and `document` needs `--target <code>` from `design-bridge status`.
 - `design-bridge start` and `status --wait`.
-- The service stops by itself 3 minutes after the panel is closed, or after 10 minutes when no panel ever connected. It stays while a command is unanswered or the key is being replaced.
+- The service stops by itself 3 minutes after the panel is closed, or after 10 minutes when no panel ever connected, so an agent can start it in the background and nothing is left running. A request with the key starts that time again. It stays while the key is being replaced, and while a command is unanswered, for an hour at most.
 - `tree`, `get`, `find`, `styles`, `variables` and `fonts` take their arguments on the command line. `run -` reads stdin, and `run --out <file>` saves the answer and prints a summary.
 - The CLI prints compact JSON, or text for `tree`; `--pretty` indents. Reads print only their data and `run` leaves out the request ID. A refused command or failed read is one line on stderr. Unknown options and extra arguments are errors.
 - `result` prints the answer as `run` would have, and exits 1 when the command failed. `status` says what to ask the person at the computer when Figma no longer answers a pending command.
@@ -48,6 +48,7 @@
 - A test holds the sizes below their limits.
 - The starter example and the React example are in English.
 - The mark is a suspension bridge drawn in pixels, in the panel and as the tab icon of the React example. The wordmark of the starter is text only: as a vector the mark would add about 800 bytes to its request.
+- `README.md` is short: what it is, what you need and how to begin. The details are in `docs/reference.md` and `docs/troubleshooting.md`, and `README.sr.md` translates the whole short page.
 
 ### 0.3 in live Figma
 
