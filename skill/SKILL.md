@@ -5,7 +5,7 @@ description: Create, edit, inspect and export native Figma designs through the l
 
 # Design Bridge
 
-You send JSON to a plugin in the user's open Figma document, with Figma Plugin API property names. This covers mechanics; for design decisions use the project's guidelines or a design skill.
+You send JSON to a plugin in the user's open Figma document, with Figma Plugin API property names. This covers mechanics; for design use the project's guidelines or a design skill.
 
 ## Rules
 
@@ -57,7 +57,7 @@ Defaults:
 {"op":"node.update","nodeId":"$card","props":{"x":80}}]}
 ```
 
-`?`: optional. `+`: parentId?, props?. `*`: needs `confirm: true`. Creators and upserts take `ref`.
+`?`: optional. `+`: parentId? (pass it when the place matters), props?. `*`: needs `confirm: true`. Creators and upserts take `ref`.
 
 | Operation | Fields |
 |---|---|
@@ -88,7 +88,7 @@ Defaults:
 - An upsert goes by name; with id it changes only what is given.
 - A paint is a hex color, a variable ID, `{"color","var"}`, `{"type":"IMAGE","file":"a.jpg"}` or native; send the whole array. Other properties bind with `{"var":id}`. `effects` are native, colors as 0–1 RGBA.
 - `padding`: 24, `[vertical, horizontal]` or `[top, right, bottom, left]`.
-- `$ref` stands for an ID, paint or `var` later in the same batch, not in native `boundVariables` or property keys.
+- `$ref` stands for an ID, paint or `var` later in the batch, not in native `boundVariables` or property keys.
 - `file` is relative to the command file: PNG, JPEG, GIF to 5 MB, SVG to 1 MB.
 - A new FRAME is white and clips. Auto Layout ignores a child's x, y; `layoutSizingHorizontal: "FILL"` stretches it.
 - `isMask` on the lowest sibling masks those above. `vectorPaths` take only M L Q C Z.
@@ -101,14 +101,14 @@ Defaults:
 
 At most 200 operations and 500 new nodes, checked first; an unknown field is refused. On `mayHaveChanges: false` fix `field` and resend. A later failure keeps what ran (`completed`, `refs`): inspect, then send the rest.
 
-Add `"atomic": true` when a failed batch must leave nothing behind:
+Add `"atomic": true` if a failure must leave nothing behind:
 
-- `rolledBack: true`: the document is as before; fix and resend the whole batch.
+- `rolledBack: true`: the document is as before; fix and resend it all.
 - `rolledBack: false`, mostly after the user clicked or edited while it ran: inspect first. `leftovers` lists what stayed and may be empty; move `changed` nodes out of a `created` one before deleting it.
 - A drag held at that moment snaps back. Redo after a rollback brings the failed batch back.
 
 ## Verify
 
-Before calling a design finished, read back what changed and look at `preview <id> look.png`: wrapping, clipping, sizes.
+Before calling a design done, read back the changes and look at `preview <id> look.png`: wrapping, clipping, sizes.
 
 `export <id> <file>` writes .png, .jpg, .svg or .pdf; `image <id> <file>` an image fill's original; `handoff <id> <new-directory>` data for frontend code.

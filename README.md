@@ -93,7 +93,7 @@ A command can create, change and delete layers, styles and variables, but it can
 
 ## Limits
 
-- One connected document and one command at a time. The plugin works on the page that is open unless a command names a node elsewhere.
+- One connected document and one command at a time. The plugin works on the page that is open when the command starts, unless the command names a node elsewhere or opens another page. If you change pages meanwhile, new layers still go to the first one.
 - A batch holds up to 200 operations and 500 new nodes. A picture may have 5 MB, an SVG 1 MB, and a whole answer 8 MB.
 - A free Figma account is enough. More than one variable mode needs a paid plan, and that part has not been tried on one.
 - Not possible: prototype interactions, publishing a library, FigJam and Slides, or sending changes in code back to Figma.
@@ -107,6 +107,10 @@ A batch is checked before it runs, and a mistake found then changes nothing. If 
 - `rolledBack: false`: something stayed. A click or an edit of yours while the batch ran splits it, and only the later part is taken back; `recovery` says so. `leftovers` lists what is known to have stayed. It can be empty, so look at the document.
 
 It is off by default because of one case: a layer you are dragging at the very moment of the rollback snaps back to where it was. Redo after a rollback brings the failed batch back. After a batch that your own edit split, one Undo can seem to do nothing; press it again.
+
+If you press Undo while a batch runs, a part of the batch can go with it. An `atomic` batch notices that: when it still succeeds, the answer says so in `warnings`. One case escapes it: an edit and an Undo of yours that both fall into one wait for Figma, such as while it applies a style. A batch without `atomic` does not notice your Undo at all and can answer `ok: true`.
+
+A layer that could not be finished is removed again. If you put something of yours into it meanwhile, it stays, and `leftovers` names it.
 
 ## Troubleshooting
 
@@ -197,7 +201,7 @@ An operation that changes the document answers `{ "id": … }`, plus what is nam
 | Operation | Fields and result |
 | --- | --- |
 | `component.fromNode` | `nodeId`, `ref?`. Turns an existing node into a component. |
-| `component.variants` | Two or more `componentIds` with names such as `State=Default` and `State=Hover`; `parentId?`, `props?`, `ref?`. |
+| `component.variants` | Two or more `componentIds` with names such as `State=Default` and `State=Hover`; `parentId?` (where the components are, or the open page if they are in different places), `props?`, `ref?`. |
 | `component.instance` | `componentId` of a component, or of a set with `variant?` such as `{"Size": "Large"}`; `componentProperties?`, `parentId?`, `props?`, `ref?`. |
 | `component.property` | `nodeId`, `name`, `type`, `defaultValue`. Answers with the full `propertyName`. |
 | `component.property.update` | `nodeId`, `propertyName`, and `name?` or `defaultValue?`. Answers with `propertyName`, which changes with the name. |

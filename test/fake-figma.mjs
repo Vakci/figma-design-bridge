@@ -75,7 +75,7 @@ const LAYER_MEMBERS = [...SCENE_MEMBERS, 'absoluteRenderBounds', 'setEffectStyle
 const SHAPE_MEMBERS = [...LAYER_MEMBERS, ...styleSetters];
 const FRAME_MEMBERS = [...SHAPE_MEMBERS, ...CONTAINER, 'setGridStyleIdAsync'];
 const COMPONENT_MEMBERS = [...FRAME_MEMBERS, ...words('componentPropertyDefinitions addComponentProperty editComponentProperty deleteComponentProperty')];
-const TEXT_MEMBERS = [...SHAPE_MEMBERS, ...words('setTextStyleIdAsync getStyledTextSegments getRangeAllFontNames'), ...RANGE.map(key => 'setRange' + key[0].toUpperCase() + key.slice(1) + (key.endsWith('Id') ? 'Async' : ''))];
+const TEXT_MEMBERS = [...SHAPE_MEMBERS, ...words('autoRename setTextStyleIdAsync getStyledTextSegments getRangeAllFontNames'), ...RANGE.map(key => 'setRange' + key[0].toUpperCase() + key.slice(1) + (key.endsWith('Id') ? 'Async' : ''))];
 const kind = (family, props, members) => ({ family, props, members: new Set(members) });
 const KINDS = {
   DOCUMENT: kind('node', { name: 'Untitled' }, [...NODE.filter(key => !['clone', 'exportAsync'].includes(key)), ...CONTAINER]),
@@ -129,7 +129,7 @@ function build({ dynamicPage = true, undo = 'works', modes: modeLimit = 1 } = {}
     const state = { id, kind: name, parent: null, props: { ...copy(KINDS[name].props), ...copy(props) }, ...extra };
     if (KINDS[name].members.has('children')) state.children = [];
     if (name === 'PAGE') state.selection = [];
-    if (name === 'TEXT') state.autoRename = true; // Not read by the plugin, so not a prop: a change that no read shows.
+    if (name === 'TEXT') state.autoRename = true; // Not a prop, because this fake cannot write it.
     items.set(id, state);
     return state;
   }
@@ -535,6 +535,7 @@ function build({ dynamicPage = true, undo = 'works', modes: modeLimit = 1 } = {}
     type: state => state.kind.endsWith('_STYLE') ? state.kind.slice(0, -6) : state.kind,
     parent: state => state.parent ? handle(state.parent) : null,
     children: state => open(state, 'children').children.map(handle),
+    autoRename: state => state.autoRename,
     selection: state => state.selection.filter(id => items.has(id)).map(handle),
     absoluteBoundingBox: state => copy(box(state)),
     absoluteRenderBounds: state => state.props.visible ? copy(box(state)) : null, // Shadows, strokes and content outside a frame are not added.

@@ -294,12 +294,12 @@ async function nativePaints(values, context) {
   for (const value of values) result.push(await nativePaint(value, context));
   return result;
 }
-/** What a node says about itself, without waiting for Figma. `paths`: with vectorPaths, which can be long and which other reads therefore leave out. */
-function ownProperties(value, paths) {
+/** What a node says about itself, without waiting for Figma. `whole`: with what other reads leave out, vectorPaths because they can be long, and autoRename, which a write of a text's name turns off. */
+function ownProperties(value, whole) {
   const result = { id: value.id, type: value.type, name: value.name };
   if (value.parent) result.parentId = value.parent.id;
   for (const key of [...NODE_PROPS, 'boundVariables', 'componentProperties', 'componentPropertyDefinitions', 'variantProperties', 'absoluteBoundingBox']) {
-    if (key === 'vectorPaths' && !paths) continue;
+    if (key === 'vectorPaths' && !whole) continue;
     if (key === 'componentPropertyDefinitions' && value.type === 'COMPONENT' && value.parent && value.parent.type === 'COMPONENT_SET') continue;
     if (key in value) {
       // A missing property reads as its default, so one that failed has to be named.
@@ -307,11 +307,12 @@ function ownProperties(value, paths) {
       catch (error) { (result.warnings || (result.warnings = [])).push(key + ': ' + error.message); }
     }
   }
+  if (whole && 'autoRename' in value) result.autoRename = value.autoRename;
   if (value.type === 'TEXT' && [...RANGE_PROPS].some(k => result[k] === figma.mixed)) result.textSegments = value.getStyledTextSegments([...RANGE_PROPS]);
   return result;
 }
 async function snapshot(value, depth, budget) {
-  const result = ownProperties(value, budget.paths);
+  const result = ownProperties(value, budget.whole);
   if (value.type === 'INSTANCE') {
     try {
       const main = await value.getMainComponentAsync();
@@ -746,7 +747,7 @@ async function observe(objectId, { kind, deep, made }, budget) {
       return { state: '', parents };
     }
     if (!deep) { const own = OBJECTS[kind].own(value); return { state: digest(own), partial: !!own.warnings }; }
-    const seen = { remaining: budget.remaining, paths: true }, tree = await snapshot(value, Infinity, seen);
+    const seen = { remaining: budget.remaining, whole: true }, tree = await snapshot(value, Infinity, seen);
     budget.remaining = seen.remaining - 1;
     return { state: digest([place(value), tree]), partial: !!seen.partial };
   } catch (_) { return {}; }
@@ -754,12 +755,20 @@ async function observe(objectId, { kind, deep, made }, budget) {
 /** Notes an object that the batch made. */
 function made(value, kind, context) {
   if (context.before && !context.before.has(value.id)) context.before.set(value.id, { kind, made: true });
+  if (context.mark) renewMark(context.mark); // Making it was the write.
   return value;
 }
-/** Runs one write. In an atomic batch, an object that it changes and nothing is known about is noted, so that it ends up as unchecked. */
+/**
+ * Runs one write; every write of an operation goes through here or through made(). In an atomic batch, an object that it changes and nothing
+ * is known about is noted, so that it ends up as unchecked, and the mark is renewed without a wait before the write.
+ */
 async function change(targets, context, write) {
   if (context.before) for (const target of [].concat(targets)) if (!context.before.has(target.id)) context.before.set(target.id, {});
-  return write();
+  const { mark } = context;
+  if (mark) renewMark(mark);
+  const result = write();
+  if (!mark || !result || typeof result.then !== 'function') return result;
+  try { return await result; } finally { renewMark(mark); } // Somewhere in that wait Figma wrote, perhaps after a step of the person.
 }
 /** What is not as it was before the batch, as { id, kind }. A made node inside another made one is left out. */
 async function differences({ before }) {
@@ -776,8 +785,8 @@ async function differences({ before }) {
   return result;
 }
 // Undo takes the newest step, whoever made it, and what a person does while a batch runs ends the step the batch is in.
-// So an atomic batch leaves marks in the undo history, as plugin data that neither the person nor a read sees. The key holds `start`, new before
-// each operation, and `end` from right before the undo, which makes the newest step the plugin's. What it holds after the undo tells what
+// So an atomic batch leaves marks in the undo history, as plugin data that neither the person nor a read sees. The key holds `start`, new with
+// each write, and `end` from right before the undo, which makes the newest step the plugin's. What it holds after the undo tells what
 // went: still `end`, nothing; a `start`, only what followed a step of the person; `found`, the value from before the batch, all of it.
 const MARK = 'atomic';
 let marks = 0;
@@ -789,7 +798,10 @@ function startMark() {
   writeMark(mark.start = mark.id + ':0');
   return mark;
 }
-/** Before each further operation, a new `start`: an Undo of the person that takes any part of the batch takes a mark with it, and the next look finds that. */
+/**
+ * A new `start`, in the same run as each write: an Undo of the person takes everything since the last step, so one that takes a write takes a mark
+ * with it, and the next look finds that. It misses only an edit and an Undo of the person that both fall into one wait for a write of Figma.
+ */
 function renewMark(mark) {
   try {
     if (readMark() !== mark.start) mark.broken = true;
@@ -843,10 +855,13 @@ async function livingRefs({ refs }) {
   }
   return living;
 }
-function openPage(page, context) {
-  context.opened = { from: context.opened ? context.opened.from : figma.currentPage.id, to: page.id };
-  return figma.setCurrentPageAsync(page);
+async function openPage(page, context) {
+  context.opened = { from: context.opened ? context.opened.from : context.page.id, to: page.id };
+  await figma.setCurrentPageAsync(page);
+  context.page = page;
 }
+/** Where a new node goes: into its parentId, or else onto the page of the batch, whatever page the person has opened since. */
+const landing = ({ parentId }, context) => parentId ? parentNode(parentId, context) : context.page;
 async function loadFonts(target, fontName) {
   if (fontName) { await figma.loadFontAsync(fontName); return; }
   if (target.fontName === figma.mixed && target.type === 'TEXT') {
@@ -872,7 +887,7 @@ async function loadTextStyle(value, context) {
 const holds = (source, key, value) => same(compactValue(key, source[key]), compactValue(key, value));
 async function properties(target, input, context) {
   const props = {}, bound = {};
-  const put = (key, value) => { (isBinding(value) ? bound : props)[key] = value; };
+  const put = (key, value) => { const binds = isBinding(value); (binds ? bound : props)[key] = value; delete (binds ? props : bound)[key]; };
   const write = action => change(target, context, action), set = (key, value) => write(() => { target[key] = value; });
   input = input || {};
   if (input.padding !== undefined) for (const [side, value] of paddingSides(input.padding)) put(side, value); // First, so that a named side wins.
@@ -917,19 +932,35 @@ async function properties(target, input, context) {
     catch (error) { throw new Error(key + ': ' + error.message); }
   }
 }
-async function create(spec, context, parent) {
-  parent = parent || (spec.parentId ? await parentNode(spec.parentId, context) : figma.currentPage);
+/** The IDs of a node and of all below it. An instance counts as one: nobody can put a layer into it. */
+function idsIn(value, ids = new Set()) {
+  ids.add(value.id);
+  if (value.type !== 'INSTANCE' && 'children' in value) for (const child of value.children) idsIn(child, ids);
+  return ids;
+}
+/** Removes a node that could not be finished, unless something is in it that is not in `own`: that is the person's, put there while Figma worked. Never throws, so that the first error is reported. */
+async function discard(target, own, context) {
+  try {
+    if (target.removed) return;
+    if (target.type === 'PAGE') await target.loadAsync();
+    if ([...idsIn(target)].every(item => own.has(item))) { await change(target, context, () => target.remove()); return; }
+  } catch (_) { /* Then it stays too. */ }
+  context.stayed = target.id; // The outermost is the last to come here.
+}
+async function create(spec, context, parent, own = new Set()) {
+  parent = parent || await landing(spec, context);
   const created = made(figma[FACTORIES[spec.kind]](), 'node', context);
+  own.add(created.id);
   try {
     parent.appendChild(created);
     remember(spec.ref, created, context);
     await properties(created, spec.props, context);
     if (spec.children !== undefined) {
       assert('appendChild' in created, 'This node cannot contain children');
-      for (const child of spec.children) await create(child, context, created);
+      for (const child of spec.children) await create(child, context, created, own);
     }
     return created;
-  } catch (error) { created.remove(); throw error; }
+  } catch (error) { await discard(created, own, context); throw error; }
 }
 const stylesOf = kind => figma['getLocal' + STYLE_LABELS[kind] + 'StylesAsync']();
 function styleInfo(style) {
@@ -1051,7 +1082,7 @@ async function operation(command, context) {
     }
     case 'get': {
       const { depth = 2, fields } = command;
-      const raw = await snapshot(await loadedNode(command.nodeId, context), depth, { remaining: 500, paths: !!fields && fields.includes('vectorPaths') });
+      const raw = await snapshot(await loadedNode(command.nodeId, context), depth, { remaining: 500, whole: !!fields && fields.includes('vectorPaths') });
       if (command.raw === true) return fields ? picked(raw, fields) : trimmed(raw);
       return fields ? compact(raw, fields) : styled(raw, context);
     }
@@ -1124,31 +1155,33 @@ async function operation(command, context) {
     case 'node.clone': {
       const original = await node(command.nodeId, context);
       assert('clone' in original && !['DOCUMENT', 'PAGE'].includes(original.type), 'Cannot clone this node');
-      const clone = made(original.clone(), 'node', context);
+      const parent = await landing(command, context), clone = made(original.clone(), 'node', context), own = idsIn(clone);
       try {
-        if (command.parentId) (await parentNode(command.parentId, context)).appendChild(clone);
+        parent.appendChild(clone);
         await properties(clone, command.props, context);
         return await brief(remember(command.ref, clone, context));
-      } catch (error) { clone.remove(); throw error; }
+      } catch (error) { await discard(clone, own, context); throw error; }
     }
     case 'component.instance': {
-      const component = await componentOf(command, context);
-      const instance = made(component.createInstance(), 'node', context);
+      const component = await componentOf(command, context), parent = await landing(command, context);
+      const instance = made(component.createInstance(), 'node', context), own = idsIn(instance);
       try {
-        (command.parentId ? await parentNode(command.parentId, context) : figma.currentPage).appendChild(instance);
+        parent.appendChild(instance);
         await properties(instance, command.props, context);
-        if (command.componentProperties) instance.setProperties(command.componentProperties);
+        if (command.componentProperties) await change(instance, context, () => instance.setProperties(command.componentProperties));
         return await brief(remember(command.ref, instance, context));
-      } catch (error) { instance.remove(); throw error; }
+      } catch (error) { await discard(instance, own, context); throw error; }
     }
     case 'component.variants': {
       const components = [];
       for (const componentId of command.componentIds) {
-        const component = await node(componentId, context);
+        const component = await loadedNode(componentId, context);
         assert(component.type === 'COMPONENT', 'Expected a COMPONENT'); components.push(component);
       }
       assert(new Set(components.map(c => c.id)).size === components.length, 'Duplicate components');
-      const parent = command.parentId ? await parentNode(command.parentId, context) : figma.currentPage;
+      // Without parentId the set stays where its components are, when they are all in one place. For a variant that is where its present set is.
+      const homes = new Map(components.map(c => (variantSet(c) || c).parent).map(home => [home && home.id, home]));
+      const parent = !command.parentId && homes.size === 1 && [...homes.values()][0] || await landing(command, context);
       const set = made(await change(components, context, () => figma.combineAsVariants(components, parent)), 'node', context);
       await properties(set, command.props, context);
       return brief(remember(command.ref, set, context));
@@ -1197,7 +1230,7 @@ async function operation(command, context) {
       try {
         await properties(style, Object.assign({}, command.props || {}, { name }), context);
         remember(command.ref, style, context); return { id: style.id };
-      } catch (error) { if (!existing) style.remove(); throw error; }
+      } catch (error) { if (!existing) await change(style, context, () => style.remove()); throw error; }
     }
     case 'style.delete': return erase(await styleOf(command.styleId, context), context);
     case 'collection.upsert': {
@@ -1210,7 +1243,7 @@ async function operation(command, context) {
         if (collection.name !== name) await change(collection, context, () => { collection.name = name; });
         if (command.modeName) await change(collection, context, () => collection.renameMode(collection.defaultModeId, required(command.modeName, 'modeName')));
         remember(command.ref, collection, context); return { id: collection.id };
-      } catch (error) { if (!existing) collection.remove(); throw error; }
+      } catch (error) { if (!existing) await change(collection, context, () => collection.remove()); throw error; }
     }
     case 'collection.mode': {
       const collection = await collectionOf(command.collectionId, context), { name } = command;
@@ -1250,7 +1283,7 @@ async function operation(command, context) {
           else if (platform in variable.codeSyntax) await write(() => variable.removeVariableCodeSyntax(platform)); // Figma refuses one that is not there.
         }
         remember(command.ref, variable, context); return { id: variable.id };
-      } catch (error) { if (!existing) variable.remove(); throw error; }
+      } catch (error) { if (!existing) await change(variable, context, () => variable.remove()); throw error; }
     }
     case 'variable.delete': return erase(await variableOf(command.variableId, context), context);
     case 'variable.bind': {
@@ -1270,7 +1303,7 @@ async function operation(command, context) {
     case 'page.create': {
       const page = made(figma.createPage(), 'node', context);
       try { page.name = required(command.name, 'name'); await openPage(page, context); return await brief(remember(command.ref, page, context)); }
-      catch (error) { page.remove(); throw error; }
+      catch (error) { await discard(page, new Set([page.id]), context); throw error; }
     }
     case 'page.update': {
       const page = await node(command.nodeId, context); assert(page.type === 'PAGE', 'Expected page');
@@ -1283,8 +1316,8 @@ async function operation(command, context) {
     case 'selection.set': {
       const nodes = [];
       for (const nodeId of command.nodeIds) nodes.push(await node(nodeId, context));
-      figma.currentPage.selection = nodes;
-      if (nodes.length && command.zoom !== false) figma.viewport.scrollAndZoomIntoView(nodes);
+      await change([], context, () => { context.page.selection = nodes; });
+      if (nodes.length && command.zoom !== false && figma.currentPage.id === context.page.id) figma.viewport.scrollAndZoomIntoView(nodes);
       return command.return === 'node' ? answers(nodes, command, context) : { ids: nodes.map(n => n.id) };
     }
     case 'node.group': case 'node.flatten': return combine(command, context, COMBINE[command.op]);
@@ -1321,12 +1354,12 @@ async function operation(command, context) {
     }
     case 'svg.create': {
       required(command.svg, 'svg', 1000000);
-      const svg = made(figma.createNodeFromSvg(command.svg), 'node', context);
+      const parent = await landing(command, context), svg = made(figma.createNodeFromSvg(command.svg), 'node', context), own = idsIn(svg);
       try {
-        if (command.parentId) (await parentNode(command.parentId, context)).appendChild(svg);
+        parent.appendChild(svg);
         await properties(svg, command.props, context);
         return await brief(remember(command.ref, svg, context));
-      } catch (error) { svg.remove(); throw error; }
+      } catch (error) { await discard(svg, own, context); throw error; }
     }
     case 'export': {
       const target = await loadedNode(command.nodeId, context);
@@ -1604,7 +1637,7 @@ async function checkIds(ids, commands) {
   }
 }
 async function execute(command) {
-  const context = { refs: Object.create(null), bytes: 0, size: 0, textStyles: new Map() };
+  const context = { refs: Object.create(null), bytes: 0, size: 0, textStyles: new Map(), page: figma.currentPage }; // page: the one that was open at the start, until the batch opens another.
   const results = [], batch = isObject(command) && command.op === 'batch';
   let commands = batch ? command.commands : [command], mutating;
   if (!batch && isObject(command) && 'atomic' in command) { commands = [Object.assign({}, command)]; delete commands[0].atomic; }
@@ -1623,7 +1656,7 @@ async function execute(command) {
   try {
     if (mutating) figma.commitUndo();
     if (atomic) context.mark = startMark();
-    for (; index < commands.length; index++) { if (atomic && index) renewMark(context.mark); results.push(counted(await operation(commands[index], context), context)); }
+    for (; index < commands.length; index++) results.push(counted(await operation(commands[index], context), context));
     return Object.assign({ ok: true, data: batch ? results : results[0], refs: context.refs }, atomic && (takeMark(context.mark) !== context.mark.start || context.mark.broken) && { warnings: ['The document was changed by Undo while the batch ran. Inspect it before using these ids.'] });
   } catch (error) {
     const failure = { ok: false, error: error && error.message ? error.message : String(error), failedIndex: index };
@@ -1633,7 +1666,7 @@ async function execute(command) {
       if (context.undone) return Object.assign(failure, { completed: [], refs: {}, rolledBack: true, mayHaveChanges: false });
       return Object.assign(failure, { completed: results, refs, rolledBack: false, leftovers, mayHaveChanges: true }, split && { recovery: 'The document was edited while the batch ran, so only part of it was taken back. Inspect before retrying.' });
     }
-    return Object.assign(failure, { completed: results, refs: await livingRefs(context), mayHaveChanges: mutating, recovery: mutating ? 'Batch stopped. Inspect the document before retrying. Figma Undo can revert the command.' : undefined });
+    return Object.assign(failure, { completed: results, refs: await livingRefs(context), mayHaveChanges: mutating }, context.stayed && { leftovers: [{ id: context.stayed, kind: 'created' }] }, { recovery: mutating ? 'Batch stopped. Inspect the document before retrying. Figma Undo can revert the command.' : undefined });
   } finally { if (mutating && !context.undone) figma.commitUndo(); }
 }
 

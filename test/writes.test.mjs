@@ -179,6 +179,15 @@ test('padding takes a number, a pair or four values, and a named side wins', asy
   for (const padding of [[1], [1, 2, 3], '12', { top: 1 }, null, [1, '2']]) assert.match((await run({ op: 'node.create', kind: 'FRAME', props: { padding } })).error, /props\.padding.*\[top, right, bottom, left\]/);
 });
 
+test('a named side wins over padding, whichever of the two is a variable', async () => {
+  const { read, raw } = open(), { gap } = await tokens(read), small = (await read({ op: 'variable.upsert', collectionId: (await read({ op: 'variables' })).collections[0].id, name: 'small', type: 'FLOAT', value: 4 })).id;
+  for (const [padding, paddingTop, top, bound] of [[{ var: gap }, 0, 0], [12, { var: gap }, 24, gap], [{ var: gap }, { var: small }, 4, small], [12, 0, 0], [[{ var: gap }, 8], 5, 5]]) for (const props of [{ padding, paddingTop }, { paddingTop, padding }]) {
+    const node = await raw((await read({ op: 'node.create', kind: 'FRAME', props })).id), label = JSON.stringify(props);
+    assert.equal(node.paddingTop, top, label); assert.deepEqual(node.boundVariables.paddingTop, bound && alias(bound), label);
+    const rest = [].concat(padding)[0]; assert.equal(node.paddingBottom, isNaN(rest) ? 24 : rest, label); assert.deepEqual(node.boundVariables.paddingBottom, isNaN(rest) ? alias(gap) : undefined, label);
+  }
+});
+
 // --- three faults of 0.2.0 ---
 test('a write below a page that was not loaded loads it first', async () => {
   const part = (figma, name) => { const component = figma.createComponent(); component.name = name; return component.id; }, box = figma => figma.createRectangle().id;
