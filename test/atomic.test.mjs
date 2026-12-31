@@ -10,19 +10,21 @@ const starter = JSON.parse(readFileSync(new URL('../examples/starter.json', impo
 const FAILS = { op: 'node.update', nodeId: '9:9' };
 const MODES = ['works', 'nothing', 'partial'];
 const SPLIT = 'The document was edited while the batch ran, so only part of it was taken back. Inspect before retrying.';
+const UNDONE = ['The document was changed by Undo while the batch ran. Inspect it before using these ids.'];
 const MISSING = { family: 'Missing', style: 'Regular' };
 const atomic = (...commands) => ({ op: 'batch', atomic: true, commands });
 const update = (nodeId, props, more) => ({ op: 'node.update', nodeId, props, ...more });
 const create = (kind, more) => ({ op: 'node.create', kind, ...more });
 const remove = nodeId => ({ op: 'node.delete', nodeId, confirm: true });
 const same = (a, b) => isDeepStrictEqual(a, b);
-const marks = fake => [...fake.document().values()].filter(state => /undo mark/.test(state.props.name));
-/** Replaces one member of the figma global and gives the original. */
-function replace(figma, name, make) { const original = figma[name]; figma[name] = make(original); }
+/** The plugin data of the root as data: where an atomic batch keeps its mark. */
+const marks = fake => fake.document().get('0:0').pluginData;
+/** Replaces one member of the figma global, or of a node, and gives the original. */
+function replace(target, name, make) { Object.defineProperty(target, name, { configurable: true, writable: true, value: make(target[name]) }); }
 /** Counts the calls of these functions from here on. */
 function counted(figma) {
-  const calls = { commitUndo: 0, triggerUndo: 0, createRectangle: 0 };
-  for (const name of Object.keys(calls)) replace(figma, name, original => () => { calls[name]++; return original(); });
+  const calls = { commitUndo: 0, triggerUndo: 0, setPluginData: 0 };
+  for (const name of Object.keys(calls)) replace(name in figma ? figma : figma.root, name, original => (...args) => { calls[name]++; return original(...args); });
   return calls;
 }
 /** A document with something of the person's in it: a hugging card with a title, a box, a text, and "mine", which no batch names. Their last step moved it to x = 1. */
@@ -42,7 +44,7 @@ async function open(undo, merged = false) {
 function honest(result, fake, before, label = '') {
   assert.equal(result.ok, false, label);
   assert.match(result.error, /\S/, label);
-  assert.equal(marks(fake).length, 0, label + ': a mark was left in the document');
+  assert.deepEqual(marks(fake), marks({ document: () => before }), label + ': a mark was left in the document');
   if (result.rolledBack) {
     assert.ok(same(fake.document(), before), label + ': rolledBack is true but the document differs');
     assert.deepEqual(result, { ok: false, error: result.error, failedIndex: result.failedIndex, completed: [], refs: {}, rolledBack: true, mayHaveChanges: false }, label);
@@ -58,7 +60,7 @@ function historyIsTheirs({ fake, mine }, label) {
   assert.equal(mine.x, 1, label); fake.personUndo(); assert.equal(mine.x, 0, label); fake.personRedo(); assert.equal(mine.x, 1, label);
 }
 /** A test under both readings of what a step of the person's holds. */
-function both(name, run) { for (const merged of [false, true]) test(`${name} (${merged ? 'merged' : 'separate'})`, () => run(merged)); }
+function both(name, run) { for (const merged of [false, true]) test(`${name} (${merged ? 'merged' : 'separate'})`, t => run(merged, t)); }
 /** Lets the person do something by hand once, while the batch waits for `member` with an argument that `when` picks. */
 function meanwhile(figma, member, when, action) {
   let done = false;
@@ -96,7 +98,9 @@ test('without atomic a failure keeps what ran, as before', async () => {
     const result = await run({ ...atomic({ op: 'node.create', kind: 'FRAME', ref: 'a' }, FAILS), atomic: undefined, ...more });
     assert.deepEqual(Object.keys(result), ['ok', 'error', 'failedIndex', 'completed', 'refs', 'mayHaveChanges', 'recovery']);
     assert.equal(result.mayHaveChanges, true); assert.equal(result.completed.length, 1); assert.ok(!same(fake.document(), before));
-    assert.deepEqual(calls, { commitUndo: 2, triggerUndo: 0, createRectangle: 0 });
+    assert.deepEqual(calls, { commitUndo: 2, triggerUndo: 0, setPluginData: 0 });
+    assert.deepEqual(Object.keys(await run({ ...atomic(create('FRAME')), ...more, atomic: undefined })), ['ok', 'data', 'refs']);
+    assert.equal((await run(create('FRAME'))).ok, true); assert.equal(calls.setPluginData, 0);
   }
 });
 
@@ -107,7 +111,7 @@ test('a refused batch and a batch of reads never touch the undo history, and mak
   assert.equal(typo.field, 'atomic'); assert.match(typo.error, /true or false/); assert.equal(typo.mayHaveChanges, false);
   assert.equal((await run(atomic({ op: 'get', nodeId: card.id }, { op: 'get', nodeId: '9:9' }))).mayHaveChanges, false);
   assert.equal((await run(atomic({ op: 'get', nodeId: card.id }))).ok, true);
-  assert.deepEqual(calls, { commitUndo: 0, triggerUndo: 0, createRectangle: 0 }); assert.ok(same(fake.document(), before));
+  assert.deepEqual(calls, { commitUndo: 0, triggerUndo: 0, setPluginData: 0 }); assert.ok(same(fake.document(), before));
 });
 
 // --- every operation, every way undo may behave ---
@@ -117,7 +121,7 @@ for (const undo of MODES) test(`every mutating operation, then a failure, when u
     const { fake, plugin, made } = await examples({ undo }), [command] = made[i];
     fake.figma.commitUndo();
     const before = fake.document(), result = await plugin.run(atomic(command, ...extra)), label = `${undo}, ${command.op}`;
-    if (!extra.length) { assert.deepEqual(Object.keys(result).sort(), ['data', 'ok', 'refs'], `${label}: ${result.error}`); assert.equal(marks(fake).length, 0, label); continue; }
+    if (!extra.length) { assert.deepEqual(Object.keys(result).sort(), ['data', 'ok', 'refs'], `${label}: ${result.error}`); assert.equal(marks(fake), undefined, label); continue; }
     honest(result, fake, before, label);
     assert.equal(result.rolledBack, undo !== 'nothing' && same(fake.document(), before), label + ': says no although everything is back');
     if (undo === 'works') assert.equal(result.rolledBack, true, label);
@@ -136,12 +140,12 @@ test('the whole starter batch, failing at its end, when undo works and when it d
 test('a successful batch leaves no mark, and one Ctrl+Z takes it back', async () => {
   const own = await open(), { fake, run, card, before } = own;
   assert.equal((await run(atomic(create('FRAME', { ref: 'a' }), update(card.id, { name: 'x' }), { op: 'page.create', name: 'New' }))).ok, true);
-  assert.equal(marks(fake).length, 0); assert.ok(!same(fake.document(), before));
+  assert.equal(marks(fake), undefined); assert.ok(!same(fake.document(), before));
   fake.personUndo();
   assert.ok(same(fake.document(), before)); historyIsTheirs(own);
 });
 
-test('the mark does not take the place of a child: the order is the one a batch without atomic builds', async () => {
+test('children land in the order that a batch without atomic builds', async () => {
   const names = [];
   for (const how of [true, false]) {
     const { run, figma, card, box, title } = await open(), page = figma.currentPage.id, count = figma.currentPage.children.length;
@@ -211,19 +215,93 @@ both('a step of the person in the middle, when no read shows what stayed', async
   assert.equal(mine.x, 77); assert.equal(result.rolledBack, false); assert.deepEqual(result.leftovers, []); assert.equal(result.recovery, SPLIT);
 });
 
-both('a start mark that the person deleted does not make up for an undo that did nothing', async merged => {
-  const { run, figma, fake, text, person, before } = await open('nothing', merged);
-  meanwhile(figma, 'getNodeByIdAsync', failing(), () => person(() => { const [mark] = marks(fake); figma.currentPage.children.find(node => node.id === mark.id).remove(); }));
-  const result = await run(atomic(update(text.id, { name: text.name }), FAILS));
-  honest(result, fake, before); assert.equal(result.rolledBack, false);
+// --- the person presses Undo or Redo ---
+for (const undo of MODES) both(`Undo by the person in the middle of a batch that then fails, when undo is "${undo}"`, async merged => {
+  const { run, figma, fake, mine, text, box, before } = await open(undo, merged); let looks = 0;
+  meanwhile(figma, 'getNodeByIdAsync', id => id === box.id && ++looks === 3, () => fake.personUndo());
+  const result = await run(atomic(update(text.id, { name: text.name }), update(box.id, { name: 'x' }), FAILS));
+  honest(result, fake, before);
+  assert.equal(mine.x, 0, 'their Undo took their step with the batch, and the rollback took no other');
+  assert.equal(result.rolledBack, false); assert.equal(result.recovery, SPLIT); assert.equal(box.name, undo === 'works' ? 'Box' : 'x');
 });
 
-both('a start mark that the person deleted never counts as taken back by the undo', async merged => {
-  const { run, figma, fake, text, person, before } = await open('works', merged);
-  meanwhile(figma, 'getNodeByIdAsync', failing(), () => person(() => { const [mark] = marks(fake); figma.currentPage.children.find(node => node.id === mark.id).remove(); }));
-  const result = await run(atomic(update(text.id, { name: text.name }), FAILS));
-  honest(result, fake, before);
-  assert.equal(fake.document().get(text.id).autoRename, false, 'it did stay'); assert.equal(result.rolledBack, false);
+both('Undo by the person in the middle of a batch that succeeds is a warning', async merged => {
+  for (const redo of [false, true]) {
+    const { run, figma, fake, box, title } = await open('works', merged); let looks = 0;
+    meanwhile(figma, 'getNodeByIdAsync', id => id === box.id && ++looks === 3, () => { fake.personUndo(); if (redo) fake.personRedo(); });
+    const result = await run(atomic(create('FRAME', { ref: 'f' }), update(box.id, { name: 'x' }), update(title.id, { name: 'y' })));
+    assert.equal(result.ok, true); assert.equal(await figma.getNodeByIdAsync(result.refs.f), null);
+    assert.deepEqual(result.warnings, UNDONE); assert.equal(marks(fake), undefined);
+  }
+});
+
+test('Redo by the person while the rollback compares, or puts the open page back, brings the batch back and ends in rolledBack false', async () => {
+  for (const wait of ['getNodeByIdAsync', 'setCurrentPageAsync']) {
+    const { run, figma, fake, text } = await open(), home = figma.currentPage; let other, undone = false;
+    fake.person(() => { other = figma.createPage(); });
+    const before = fake.document();
+    replace(figma, 'triggerUndo', original => () => { original(); undone = true; });
+    // Also after their own Undo: Redo then first brings back what that one took.
+    meanwhile(figma, wait, value => undone && (value === text.id || value === home), () => { fake.personUndo(); fake.personRedo(); fake.personRedo(); });
+    const result = await run(atomic({ op: 'page.set', nodeId: other.id }, update(text.id, { name: text.name }), FAILS));
+    honest(result, fake, before, wait);
+    assert.equal(fake.document().get(text.id).autoRename, false, 'it is back, and no read shows it');
+    assert.equal(result.rolledBack, false, wait); assert.deepEqual(result.leftovers, [], wait); assert.equal(result.recovery, SPLIT, wait);
+  }
+});
+
+// --- a drag in progress ---
+// Figma ends no step for a drag that is still held, so nothing the plugin can do keeps it. This is why atomic is not the default.
+test('a drag held at the moment of the rollback is taken back with the batch, and rolledBack true still holds for the document', async () => {
+  const own = await open(), { run, figma, fake, mine, card, person, before } = own;
+  meanwhile(figma, 'getNodeByIdAsync', failing(), () => fake.person(() => { mine.x = 77; }, { pending: true }));
+  const result = await run(atomic(create('FRAME'), update(card.id, { name: 'x' }), FAILS));
+  honest(result, fake, before); assert.equal(result.rolledBack, true); historyIsTheirs(own);
+});
+
+// --- the mark itself ---
+test('plugin data that throws never hides the error of the batch, and never gives rolledBack true', async () => {
+  let thrown = 0;
+  for (const undo of MODES) for (const member of ['getPluginData', 'setPluginData']) for (const once of [true, false]) for (const fails of [true, false]) for (let nth = 1; nth <= 4; nth++) {
+    const { run, figma, fake, text, before } = await open(undo), label = JSON.stringify({ undo, member, once, fails, nth }); let calls = 0, threw = false;
+    replace(figma.root, member, original => (...args) => { if (++calls === nth || calls > nth && !once) { threw = true; throw new Error('NO DATA'); } return original(...args); });
+    const result = await run(atomic(create('FRAME'), update(text.id, { name: text.name }), ...(fails ? [FAILS] : [])));
+    if (!threw) continue;
+    thrown++; assert.ok(!result.rolledBack, label);
+    if (nth === 1) { // The mark of the start: the batch does not begin.
+      assert.match(result.error, /NO DATA/, label); assert.equal(result.failedIndex, 0, label); assert.ok(same(fake.document(), before), label);
+    } else if (fails) {
+      assert.match(result.error, /Node not found: 9:9/, label); assert.equal(result.mayHaveChanges, true, label); assert.ok(!('recovery' in result), label + ': nobody edited the document');
+    } else { assert.equal(result.ok, true, label); assert.deepEqual(result.warnings, member === 'getPluginData' ? UNDONE : undefined, label); }
+  }
+  assert.ok(thrown > 30, String(thrown));
+});
+
+test('the mark of a batch that never finished does not disturb the next one', async () => {
+  const own = await open(), { figma, fake, run, card } = own, wait = figma.getNodeByIdAsync; let looks = 0, stuck;
+  const reached = new Promise(resolve => { stuck = resolve; });
+  replace(figma, 'getNodeByIdAsync', original => id => { if (id !== FAILS.nodeId || ++looks !== 2) return original(id); stuck(); return new Promise(() => {}); });
+  run(atomic(create('FRAME'), FAILS)); await reached;
+  replace(figma, 'getNodeByIdAsync', () => wait);
+  figma.commitUndo();
+  await new Promise(resolve => setTimeout(resolve, 5)); // The plugin is opened again: its counter starts over, the time does not.
+  const next = loadPlugin(fake), before = fake.document(), stale = marks(fake);
+  assert.equal(Object.keys(stale).length, 1);
+  for (let i = 0; i < 2; i++) {
+    const result = await next.run(atomic(create('FRAME'), update(card.id, { name: 'x' }), FAILS));
+    honest(result, fake, before); assert.equal(result.rolledBack, true);
+  }
+  assert.deepEqual(Object.keys(await next.run(atomic(create('FRAME')))), ['ok', 'data', 'refs']);
+  assert.deepEqual(marks(fake), stale); fake.personUndo(); assert.ok(same(fake.document(), before));
+});
+
+test('reads inside an atomic batch show what they show without atomic', async () => {
+  const seen = [];
+  for (const how of [true, false]) {
+    const { run, figma, box } = await open(), page = figma.currentPage.id;
+    seen.push(await run({ ...atomic(update(box.id, { name: 'q' }), { op: 'context' }, { op: 'document' }, { op: 'tree' }, { op: 'find', type: 'RECTANGLE' }, { op: 'get', nodeId: page }, { op: 'get', nodeId: page, raw: true, depth: 3 }), atomic: how }));
+  }
+  assert.equal(seen[0].ok, true, seen[0].error); assert.deepEqual(seen[0], seen[1]);
 });
 
 test('an edit by hand to a node the batch changed, right after the undo, ends in rolledBack false', async () => {
@@ -372,16 +450,17 @@ test('recording costs nothing for a batch that only creates, and one read per up
 });
 
 // --- random batches, with the person acting at random waits ---
-const RUNS = 1000; // Of each kind: about 6 s together.
-both(`${RUNS} random batches`, async merged => {
-  let seed = merged ? 2 : 1; const tally = { restored: 0, 'restored, person acted': 0, split: 0, succeeded: 0 };
+const RUNS = 1000; // Of each kind: about 8 s together.
+both(`${RUNS} random batches`, async (merged, t) => {
+  let seed = merged ? 2 : 1; const tally = { restored: 0, 'restored, person acted': 0, split: 0, succeeded: 0, 'pressed Undo or Redo': 0, 'warned of Undo': 0 };
   const rnd = n => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; }, pick = list => list[rnd(list.length)];
   for (let i = 0; i < RUNS; i++) {
     const own = await open('works', merged), { fake, figma, run, person, card, title, box, text, mine } = own, refs = []; let other, ink, tokens;
+    const presses = i % 2; // In every other batch the person presses Undo and Redo as well, and touches only "mine", so that what they did is known.
     person(() => {
       other = figma.createPage(); ink = figma.createPaintStyle(); ink.name = 'Ink'; tokens = figma.variables.createVariableCollection('Tokens');
     });
-    person(() => { mine.x = 2; });
+    for (let x = 2; x <= 9; x++) person(() => { mine.x = x; }); // So that their own Undo never reaches further.
     const ref = () => { refs.push('r' + refs.length); return refs.at(-1); }, any = () => refs.length && rnd(2) ? '$' + pick(refs) : pick([card, title, box]).id;
     const make = [
       () => create('FRAME', { ref: ref() }), () => create('RECTANGLE', { parentId: card.id, ref: ref() }),
@@ -394,30 +473,36 @@ both(`${RUNS} random batches`, async merged => {
       () => ({ op: 'text.range', nodeId: text.id, ranges: [{ start: 0, end: 5, fontSize: pick([12, 20]) }] })
     ];
     const commands = Array.from({ length: 1 + rnd(5) }, () => pick(make)());
-    if (rnd(8)) commands.push(pick([FAILS, update(any(), { opacity: 5 }), update(text.id, { fontName: MISSING })]));
-    const before = fake.document(), at = new Set(Array.from({ length: rnd(3) }, () => 1 + rnd(45))), log = []; let waits = 0;
+    if (rnd(presses ? 2 : 8)) commands.push(pick([FAILS, update(any(), { opacity: 5 }), update(text.id, { fontName: MISSING })]));
+    const before = fake.document(), at = new Set(Array.from({ length: rnd(presses ? 7 : 3) }, () => 1 + rnd(presses ? 25 : 45))), log = [], page = figma.currentPage; let waits = 0, start, lost = false;
+    const acts = presses ? ['nudge', 'undo', 'redo', 'page'] : ['nudge', 'nudge', 'box'], root = () => JSON.stringify(marks(fake));
     for (const name of ['getNodeByIdAsync', 'getStyleByIdAsync', 'loadFontAsync']) replace(figma, name, original => async value => {
       if (at.has(++waits)) {
-        const [node, key] = rnd(3) || box.removed ? [mine, 'x'] : [box, 'y'];
-        person(() => { node[key] = 100 + waits; });
-        before.get(node.id).props[key] = 100 + waits; // What they did belongs to the document that has to come back.
-        log.push([name, value, key]);
+        const act = pick(acts), [node, key] = act !== 'box' || box.removed ? [mine, 'x'] : [box, 'y'];
+        if (start === undefined) start = root();
+        if (act === 'undo') fake.personUndo(); else if (act === 'redo') fake.personRedo(); else if (act === 'page') await figma.setCurrentPageAsync(pick([page, other]));
+        else person(() => { node[key] = 100 + waits; });
+        lost = start !== undefined && root() !== start; // Their Undo went to before the batch.
+        before.get(node.id).props[key] = node[key]; // What they did belongs to the document that has to come back.
+        log.push([act, waits, name, value]);
       }
       return original(value);
     });
     const result = await run(atomic(...commands)), label = JSON.stringify({ merged, commands, log, result }), after = fake.document();
+    if (log.some(([act]) => act === 'undo' || act === 'redo')) tally['pressed Undo or Redo']++;
     const kept = node => !after.has(node.id) || ['x', 'y'].every(key => after.get(node.id).props[key] === before.get(node.id).props[key]);
     if (log.length) assert.ok(kept(mine), 'a step of the person is gone: ' + label);
     if (result.ok) {
-      assert.equal(marks(fake).length, 0, label); tally.succeeded++;
+      assert.equal(marks(fake), undefined, label); tally.succeeded++;
+      assert.deepEqual(result.warnings, lost ? UNDONE : undefined, label); if (lost) tally['warned of Undo']++;
       if (!log.length && !same(after, before)) { fake.personUndo(); assert.ok(same(fake.document(), before), 'more than one step: ' + label); }
       continue;
     }
     honest(result, fake, before, label);
     if (!log.length) assert.equal(result.rolledBack, true, label);
     tally[result.rolledBack ? log.length ? 'restored, person acted' : 'restored' : 'split']++;
-    if (result.rolledBack && !log.length) { fake.personUndo(); assert.equal(mine.x, 1, 'the last step is not theirs: ' + label); }
+    if (result.rolledBack && !log.length) { fake.personUndo(); assert.equal(mine.x, 8, 'the last step is not theirs: ' + label); }
   }
-  for (const [name, count] of Object.entries(tally)) assert.ok(count > RUNS / 30, `${name}: only ${count}`);
-  return tally;
+  t.diagnostic(JSON.stringify(tally));
+  for (const [name, count] of Object.entries(tally)) assert.ok(count > RUNS / (name === 'warned of Undo' ? 200 : 30), `${name}: only ${count}`);
 });

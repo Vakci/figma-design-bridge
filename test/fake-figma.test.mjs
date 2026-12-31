@@ -49,7 +49,7 @@ test('every factory creates a node that is findable by id', async () => {
   assert.equal(fake.figma.currentPage.findAll(n => n.type === 'TEXT').length, 1);
 });
 
-// --- undo: the seven facts recorded in live Figma ---
+// --- undo: facts 1–13 recorded in live Figma ---
 /** A person's rectangle `mine`, whose last step moved it from x = 0 to x = 1. */
 function drawn() {
   const fake = createFake(), { figma } = fake; let mine;
@@ -116,6 +116,55 @@ test('undo 7: Redo after a rollback brings the undone step of the person first, 
   fake.personRedo(); assert.equal(count(), 2, 'nothing more to redo');
   fake.personUndo(); fake.person(() => { mine.x = 5; }); fake.personRedo();
   assert.equal(count(), 1, 'a new step ends Redo');
+});
+
+test('undo 8: a creation alone is a step, and the node is gone right after the undo', () => {
+  const { figma, mine } = drawn(), frame = figma.createFrame(); undo(figma);
+  assert.equal(frame.removed, true); assert.equal(mine.x, 1);
+});
+
+test('undo 9: plugin data alone, on a page or on the root, is a step, and goes together with a node made in the same one', () => {
+  const { figma, mine } = drawn();
+  for (const holder of [figma.currentPage, figma.root]) for (const make of [() => {}, () => figma.createFrame()]) {
+    holder.setPluginData('key', 'old'); figma.commitUndo();
+    const frame = make(); holder.setPluginData('key', 'new'); undo(figma);
+    assert.equal(holder.getPluginData('key'), 'old'); if (frame) assert.equal(frame.removed, true);
+    undo(figma); assert.equal(holder.getPluginData('key'), ''); assert.equal(mine.x, 1);
+  }
+});
+
+test('undo 10: a node created and removed in one step makes no step', () => {
+  const { figma, mine } = drawn(); figma.createFrame().remove(); undo(figma);
+  assert.equal(mine.x, 0, 'the undo took the step before');
+});
+
+test('undo 11: after a nudge by hand, undo takes the nudge and leaves what the plugin did before it, unless a mark comes in between', () => {
+  for (const mark of ['', 'end']) {
+    const { fake, figma, mine } = drawn(), earlier = figma.createFrame();
+    fake.person(() => { mine.x = 77; });
+    figma.root.setPluginData('key', mark); undo(figma);
+    assert.equal(mine.x, mark ? 77 : 1); assert.equal(earlier.removed, false); assert.equal(figma.root.getPluginData('key'), '');
+  }
+});
+
+for (const merged of [false, true]) test(`undo 12: a click that changes the selection, or typing, ends the step of the plugin, and time does not (${merged ? 'merged' : 'separate'})`, async () => {
+  const { fake, figma, mine } = drawn(); let text;
+  await load(figma); fake.person(() => { text = figma.createText(); });
+  for (const act of [() => { figma.currentPage.selection = [mine]; }, () => { text.characters = 'typed'; }]) {
+    const earlier = figma.createFrame(); fake.person(act, { merged });
+    const later = figma.createFrame(); undo(figma);
+    assert.deepEqual([earlier.removed, later.removed], [false, true]);
+  }
+  assert.equal(text.characters, 'typed');
+  const earlier = figma.createFrame(); await new Promise(resolve => setTimeout(resolve, 5)); undo(figma);
+  assert.equal(earlier.removed, true);
+});
+
+test('undo 13: a drag still held ends no step, and the undo puts the node back', () => {
+  const { fake, figma, mine } = drawn(), earlier = figma.createFrame();
+  fake.person(() => { mine.x = 77; }, { pending: true });
+  assert.equal(mine.x, 77, 'the plugin sees where it is dragged'); undo(figma);
+  assert.equal(mine.x, 1); assert.equal(earlier.removed, true);
 });
 
 test('a name ends the automatic name of a text, and a filling child fixes a hugging parent', () => {

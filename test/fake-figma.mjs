@@ -64,7 +64,7 @@ const GRAY = solid(Math.fround(217 / 255));
 const STYLE = { name: '', description: '' };
 const styleSetters = words('setFillStyleIdAsync setStrokeStyleIdAsync');
 const CONTAINER = words('children appendChild insertChild findAll');
-const NODE = words('id removed type parent remove clone exportAsync');
+const NODE = words('id removed type parent remove clone exportAsync getPluginData setPluginData');
 const SCENE_MEMBERS = [...NODE, ...words('absoluteBoundingBox resize resizeWithoutConstraints getCSSAsync setBoundVariable')];
 const LAYER_MEMBERS = [...SCENE_MEMBERS, 'absoluteRenderBounds', 'setEffectStyleIdAsync']; // A section has no render bounds.
 const SHAPE_MEMBERS = [...LAYER_MEMBERS, ...styleSetters];
@@ -476,6 +476,13 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
     insertChild(state, index, child) { adopt(open(state, 'insertChild'), stateOf(child), index); },
     findAll(state, test = () => true) { return descendants(open(state, 'findAll')).map(item => handle(item.id)).filter(item => test(item)); },
     async loadAsync(state) { loadedPages.add(state.id); },
+    getPluginData: (state, key) => (state.pluginData || {})[key] || '',
+    setPluginData(state, key, value) {
+      if (typeof key !== 'string' || typeof value !== 'string') fail('in setPluginData: Expected a string key and value');
+      const { [key]: _old, ...data } = state.pluginData || {};
+      if (value) data[key] = value; // An empty string removes the key.
+      if (Object.keys(data).length) state.pluginData = data; else delete state.pluginData;
+    },
     remove(state) {
       if (state.kind === 'DOCUMENT' || inInstance(state)) fail('in remove: Removing this node is not allowed');
       if (state.kind === 'PAGE' && state.id === current) fail('fake-figma: removing the current page is not modelled');
@@ -713,7 +720,7 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
   function commitUndo() { if (pending()) { history.push(copyItems(items)); redo = []; } }
   function show(state) { items = copyItems(state); if (!items.has(current)) current = live('0:0').children[0]; }
   function undoStep(restore = show) { if (history.length > 1) redo.push(history.pop()); restore(history.at(-1)); }
-  /** Undo that removes what is new and leaves the rest as it is now; older nodes inside a new one move up to where it was. */
+  /** Undo that removes what is new, puts plugin data back and leaves the rest as it is now; older nodes inside a new one move up to where it was. */
   function dropCreated(last) {
     const old = state => last.has(state.id);
     for (const state of [...items.values()]) if (old(state) && state.parent && !old(live(state.parent))) { // Not detach(): an emptied group would go, and home with it.
@@ -721,6 +728,7 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
       children.splice(children.indexOf(state.id), 1); place(state, home);
     }
     for (const state of [...items.values()]) if (!old(state) && items.has(state.id)) drop(state);
+    for (const state of items.values()) { const { pluginData } = last.get(state.id); if (pluginData) state.pluginData = copy(pluginData); else delete state.pluginData; }
     if (!items.has(current)) current = live('0:0').children[0];
   }
 
@@ -782,10 +790,10 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
   }
 
   history = [copyItems(items)];
-  // The person's side. What they do ends the step a batch is in; whether that step is their own or one with the batch's changes
-  // so far (merged) could not be told apart in live Figma, so a test has to hold under both.
+  // The person's side. What they finish ends the step a batch is in. A nudge was a step of its own in live Figma (fact 11); a test has to
+  // hold also when it is one with the batch's changes so far (merged). A drag still held (pending) ends nothing: it goes with whatever is uncommitted.
   const by = {
-    person(action, { merged = false } = {}) { if (!merged) commitUndo(); action(); commitUndo(); },
+    person(action, { merged = false, pending: held = false } = {}) { if (!merged && !held) commitUndo(); action(); if (!held) commitUndo(); },
     personUndo() { undoStep(); },
     personRedo() { if (redo.length) { history.push(redo.pop()); show(history.at(-1)); } }
   };
@@ -796,8 +804,8 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
  * options.dynamicPage (default true): false lifts the two dynamic-page refusals, a synchronous mainComponent read
  * and the children of a page that was not loaded.
  * options.undo: what figma.triggerUndo() does. 'works' (default) is what live Figma does; 'nothing' changes nothing; 'partial'
- * removes what the newest step created and leaves what it changed and deleted as it is.
- * fake.person(action, { merged }) does something by hand, fake.personUndo() and fake.personRedo() are the person's Ctrl+Z and its Redo.
+ * removes what the newest step created, puts plugin data back and leaves what it changed and deleted as it is.
+ * fake.person(action, { merged, pending }) does something by hand, fake.personUndo() and fake.personRedo() are the person's Ctrl+Z and its Redo.
  * fake.document() gives the whole document as data, to compare before and after.
  */
 export function createFake(options) { return build(options).fake; }
