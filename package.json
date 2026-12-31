@@ -1,6 +1,9 @@
 {
   "name": "figma-design-bridge",
-  "version": "0.2.0",
+  "version": "0.3.0",
+  "description": "Local Figma plugin, loopback bridge and CLI that let a coding agent read and edit native Figma designs.",
+  "license": "MIT",
+  "repository": "github:Vakci/figma-design-bridge",
   "private": true,
   "type": "module",
   "engines": { "node": ">=22" },

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
-import { dirname, extname, isAbsolute, resolve } from 'node:path';
+import { lstat, mkdir, readFile, readlink, realpath, symlink, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -15,25 +16,26 @@ import { imageType, inlineFiles } from './inline.mjs';
 const COMMANDS = {
   start: ['', 'run the bridge; keep it open'],
   rotate: ['', 'replace the connection key'],
-  status: ['[--wait s]', 'document, target, page, selection; --wait waits for the plugin (60 s)'],
+  'install-skill': ['[--claude | --codex]', 'link the agent skill'],
+  status: ['[--wait s]', 'document, target, page, selection; --wait: for the plugin (60 s)'],
   document: ['', 'target, pages and root nodes'],
   result: ['<request-id>', 'answer of an earlier run'],
   tree: ['[id] [--depth n]', 'outline of a node or the page, depth 3'],
-  find: ['[name] [--type T] [--text s] [--component id] [--in id] [--limit n]', 'nodes by part of the name or text, on the page or in a node'],
-  get: ['<id> [--depth n] [--fields a,b] [--raw]', 'properties, depth 2; with --fields only those, depth 0'],
+  find: ['[name] [--type T] [--text s] [--component id] [--in id] [--limit n]', 'nodes by part of name or text'],
+  get: ['<id> [--depth n] [--fields a,b] [--raw]', 'properties, depth 2; --fields: only those, depth 0'],
   selection: ['', 'the selected nodes'],
   colors: ['<id>', 'colors in a node: uses, variables, styles, unbound'],
-  palette: ['<id|file> [--count n] [--points x,y;x,y]', 'main colors of a node, PNG, JPEG or GIF; --points: exact colors at x%,y%'],
+  palette: ['<id|file> [--count n] [--points x,y;x,y]', 'main colors of a node or picture; --points: exact colors at x%,y%'],
   styles: ['[name]', 'local styles'],
   variables: ['[name]', 'local variables'],
   fonts: ['<name>', 'font families'],
   run: ['<file|-> [--out file]', 'send JSON; - is stdin; --out saves the answer, prints a summary'],
   export: ['<id> <file> [--scale n] [--max n]', 'as .png, .jpg, .svg or .pdf; --max: longer side, px'],
-  preview: ['<id> <file.png>', 'picture to check, at most 1568 px'],
+  preview: ['<id> <file.png>', 'PNG to check, at most 1568 px'],
   image: ['<id> <file>', 'original of an image fill'],
   handoff: ['<id> <new-directory> [--max-nodes n] [--assets]', 'design package for code']
 };
-const NO_TARGET = ['help', 'start', 'rotate', 'status', 'document', 'result'], NOT_JSON = ['help', 'start', 'rotate', 'tree', 'export', 'preview', 'image'];
+const NO_TARGET = ['help', 'start', 'rotate', 'install-skill', 'status', 'document', 'result'], NOT_JSON = ['help', 'start', 'rotate', 'install-skill', 'tree', 'export', 'preview', 'image'];
 const FORMATS = { '.png': 'PNG', '.jpg': 'JPG', '.jpeg': 'JPG', '.svg': 'SVG', '.pdf': 'PDF' };
 const HELP = `design-bridge <command>: works on the document open in Figma while the Design Bridge plugin runs.
 From tree on, commands need --target <target from status>. Output is compact JSON (--pretty indents), text for tree.
@@ -48,7 +50,7 @@ const NEEDS_TARGET = 'Run design-bridge status and pass its target with --target
 function parse(action, args) {
   const usage = action === 'help' ? '' : COMMANDS[action][0], options = {}, places = usage.match(/<[^>]+>|\[[a-z]+\]/g) || [];
   const refuse = message => { throw new Error(`${message}. Usage: ${['design-bridge', action, usage].filter(Boolean).join(' ')}`); };
-  for (const [, name, value] of usage.matchAll(/--([a-z-]+)( [^\]]+)?\]/g)) options[name] = { type: value ? 'string' : 'boolean' };
+  for (const [, name, value] of usage.matchAll(/--([a-z-]+)( [^|\]]+)?(?=\]| \|)/g)) options[name] = { type: value ? 'string' : 'boolean' };
   if (action === 'find') options.name = { type: 'string' };
   if (!NOT_JSON.includes(action)) options.pretty = { type: 'boolean' };
   if (!NO_TARGET.includes(action)) options.target = { type: 'string' };
@@ -111,7 +113,22 @@ async function readStatus(client, wait) {
   }
 }
 
-async function dispatch(action, args, { dir, port, log, stdin }) {
+/** Links skill/ into the agent's folder for skills. Whatever is at that path already stays. */
+async function installSkill({ claude, codex }, home) {
+  if (!claude === !codex) throw new Error('Choose one: design-bridge install-skill --claude, or --codex');
+  const skill = fileURLToPath(new URL('./skill', import.meta.url)), path = join(home, claude ? '.claude' : '.codex', 'skills', 'design-bridge');
+  await mkdir(dirname(path), { recursive: true });
+  try { await symlink(skill, path, 'junction'); } // The type counts only on Windows, where a junction needs no administrator.
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    if (await realpath(path).catch(() => null) === await realpath(skill)) return 'Already linked: ' + path;
+    const found = await lstat(path);
+    throw new Error(`${path} is already there: ${found.isSymbolicLink() ? 'a link to ' + await readlink(path) : found.isDirectory() ? 'a folder' : 'a file'}. Nothing was changed. Move it away, then run this command again.`);
+  }
+  return `Linked ${path} to ${skill}. Start a new conversation with your agent to use it.`;
+}
+
+async function dispatch(action, args, { dir, port, home, log, stdin }) {
   if (action !== 'help' && !Object.hasOwn(COMMANDS, action)) throw new Error('Unknown command. Run design-bridge help');
   const { values: { target, pretty, wait, out, ...options }, positionals: [first, second] } = parse(action, args);
   const print = value => log(JSON.stringify(value, null, pretty ? 2 : 0));
@@ -135,6 +152,7 @@ async function dispatch(action, args, { dir, port, log, stdin }) {
       await client.rotate().catch(error => { if (!error.offline) throw error; return rotateOffline({ dir, port }); });
       log('The key was changed. Run the Design Bridge plugin in Figma again.');
       return 0;
+    case 'install-skill': log(await installSkill(options, home)); return 0;
     case 'status': {
       const status = await readStatus(client, wait || 0);
       print(status);
@@ -224,8 +242,8 @@ async function save(path, content) {
 }
 
 /** Resolves to the exit code. */
-export async function main([action = 'help', ...args], { dir = fileURLToPath(new URL('./.bridge/', import.meta.url)), port, stdin = process.stdin, log = console.log, error: report = console.error } = {}) {
-  try { return await dispatch(action, args, { dir, port, log, stdin }); }
+export async function main([action = 'help', ...args], { dir = fileURLToPath(new URL('./.bridge/', import.meta.url)), port, home = homedir(), stdin = process.stdin, log = console.log, error: report = console.error } = {}) {
+  try { return await dispatch(action, args, { dir, port, home, log, stdin }); }
   catch (error) {
     report((error.code === 'ENOENT' ? 'File not found: ' + error.path : error.message).replace(/\s*[\r\n]\s*/g, ' '));
     return 1;

@@ -1,36 +1,34 @@
-# Figma → React + Tailwind
+# From Figma to React and Tailwind
 
-Prvi konkretan prenos Design Bridge ekrana u kod. Izvor je Figma frame `5:20`, a izvezeni podaci i referentna slika nalaze se u `../../output/handoff-starter` na ovom računaru.
+A screen made with Design Bridge, implemented in React and Tailwind v4 from its `handoff` package. The folder has its own dependencies; the bridge does not need them.
 
-```powershell
+```sh
 npm ci
 npm run dev
 ```
 
-Otvori http://127.0.0.1:5173. Potreban je Node koji podržava Vite 8 (provereno sa Node 25.2.1).
+Open http://127.0.0.1:5173. Vite 8 needs Node.js 22.12 or newer.
 
-- `src/DesignPreview.jsx`: komponente `Button` i `DesignPreview`, bez zavisnosti od Vite-a ili routera. `Button` prihvata `variant="primary"` ili `variant="secondary"`, `children`, `disabled`, `onClick` i ostala HTML button svojstva.
-- `src/main.jsx`: demonstracioni panel sa React stanjem. Menja varijantu, tekst, akcentnu boju i prikazuje klik. To su demo interakcije; Figma referenca nije definisala poslovnu logiku.
-- `src/figma`: tokeni stvarno izvezeni iz dokumenta i mapa Figma ID-jeva. Originalna druga Figma varijanta se zove `secundary`; javni React prop koristi `secondary`, uz mapiranje u `source-map.json`.
-- `src/styles.css`: Tailwind v4 i čitljivi aliasi (`bg-accent`, `text-ink`) povezani sa izvezenim tokenima. Inter je lokalni font iz `@fontsource-variable/inter`.
+- `src/DesignPreview.jsx`: the components `Button` and `DesignPreview`, independent of Vite and of a router. `Button` takes `variant="primary"` or `variant="secondary"`, `children`, `disabled`, `onClick` and the other attributes of an HTML button.
+- `src/main.jsx`: a demo panel with React state that changes the variant, the text and the accent color. These interactions belong to the demo; the design defines no behavior.
+- `src/figma/`: the exported tokens, and maps from Figma IDs to CSS variables and props. In Figma the second variant is spelled `secundary`; `source-map.json` maps it to the prop value `secondary`.
+- `src/styles.css`: Tailwind and readable aliases such as `bg-accent` and `text-ink` for the exported tokens. The font is Inter from `@fontsource-variable/inter`.
 
-Referentni desktop frame ima širinu 1040 px. Na manjim širinama raspored koristi fleksibilnu širinu, prelamanje i manju tipografiju/padding. Mobilni raspored je implementaciona odluka: nije tvrdnja da je postojao zaseban mobilni Figma frame.
+The frame in Figma is 1040 px wide. How the page behaves on narrower screens was decided in code; there was no mobile frame.
 
-## Provera
+## Check
 
-```powershell
+```sh
 npm test
 npm run build
 ```
 
-Test koristi Node assert, React server rendering i već instalirani Vite; proverava varijante, HTML escaping, promenjen tekst i semantičke kontrole. Browser provera obuhvata poređenje sa Figma slikom, promenu varijante/teksta/boje, reset i male širine. Snimci su u `../../output/playwright`.
+The test renders the components on the server and checks the variants, HTML escaping, a changed text and the semantic elements. It does not compare the page with the design: for that, open it next to the `preview.png` of a handoff.
 
-## Korišćenje u postojećem React ili Next.js projektu
+## Use it in another project
 
-Prenesi `DesignPreview.jsx`, potrebne tokene i theme aliase u postojeći projekat sa Tailwind v4. Globalne CSS import-e uklopi u njegov stylesheet. U Next.js App Router-u uvezi globalni stylesheet kroz `app/layout.jsx`; font možeš zameniti postojećim `next/font` rešenjem projekta.
+Copy `DesignPreview.jsx`, the tokens you need and their theme aliases into a project with Tailwind v4, and merge the CSS imports into its stylesheet. In the Next.js App Router, import the global stylesheet in `app/layout.jsx` and use the project's own font setup.
 
-Statički `DesignPreview` ne zahteva client komponentu. Interaktivni panel ili roditelj koji koristi React state i event handlere treba da bude client komponenta. `main.jsx` je ulaz za Vite primer i ne kopira se kao Next stranica.
+`DesignPreview` needs no client component. A parent that uses state or event handlers does. `main.jsx` is the entry of this Vite example, so leave it out.
 
-Paket `handoff` može poslužiti i za implementaciju običnog HTML/CSS ili React/Next sa vanilla CSS-om. Ovaj folder konkretno implementira React + Tailwind; univerzalni konverter za sve frameworke nije deo primera.
-
-Kod se ručno/agentski prilagođava nakon novih Figma izmena. Novi handoff folder služi za poređenje, pa postojeće izmene u kodu ostaju sačuvane. Promene u browser panelu ne menjaju Figma dokument.
+When the design changes, export a new handoff into a new folder and apply the differences to the code. Nothing flows back from the code to Figma.

@@ -1,8 +1,11 @@
 // What an agent types and what it reads back: arguments to operations, output without waste, errors that say what to do.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { main } from '../cli.mjs';
 import { createFake, loadPlugin } from './fake-figma.mjs';
 import { openCli, TARGET } from './open-cli.mjs';
 
@@ -172,5 +175,37 @@ test('status names a pending command and, once its plugin is gone, what to ask t
 test('help names every command, and only those', async t => {
   const { cli } = await echo(t), { out, code } = await cli(['help']);
   assert.equal(code, 0); assert.ok(Buffer.byteLength(out) <= 1480, Buffer.byteLength(out) + ' bytes');
-  assert.deepEqual(out.match(/^[a-z]+(?=[ :])/gm).sort(), ['colors', 'document', 'export', 'find', 'fonts', 'get', 'handoff', 'image', 'palette', 'preview', 'result', 'rotate', 'run', 'selection', 'start', 'status', 'styles', 'tree', 'variables']);
+  assert.deepEqual(out.match(/^(?!design-bridge )[a-z-]+(?=[ :])/gm).sort(), ['colors', 'document', 'export', 'find', 'fonts', 'get', 'handoff', 'image', 'install-skill', 'palette', 'preview', 'result', 'rotate', 'run', 'selection', 'start', 'status', 'styles', 'tree', 'variables']);
+});
+
+test('install-skill links the skill into the folder of one agent and replaces nothing', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'design-bridge-home-')), skill = fileURLToPath(new URL('../skill', import.meta.url));
+  const path = join(home, '.claude', 'skills', 'design-bridge'), codex = join(home, '.codex', 'skills', 'design-bridge');
+  // The link first and by itself, so that no recursive delete can ever follow it into the real skill/.
+  t.after(() => { if (existsSync(path)) unlinkSync(path); rmSync(home, { recursive: true, force: true }); });
+  // Always with a home folder of its own: the real one holds the skills of whoever runs this test.
+  const install = async (...args) => { const out = [], err = []; return { code: await main(['install-skill', ...args], { home, log: line => out.push(line), error: line => err.push(line) }), out: out.join('\n'), err: err.join('\n') }; };
+  for (const args of [[], ['--claude', '--codex']]) { const { code, err } = await install(...args); assert.equal(code, 1); assert.match(err, /--claude, or --codex/); }
+  assert.match((await install('--claude', 'x')).err, /Usage: design-bridge install-skill \[--claude \| --codex\]/);
+  assert.ok(!existsSync(join(home, '.claude')) && !existsSync(join(home, '.codex')));
+  const { code, out, err } = await install('--claude');
+  assert.equal(code, 0, err); assert.ok(out.includes(path));
+  assert.ok(lstatSync(path).isSymbolicLink()); assert.equal(realpathSync(path), realpathSync(skill)); assert.ok(existsSync(join(path, 'SKILL.md')));
+  assert.ok(!existsSync(join(home, '.codex')), 'only the chosen agent');
+  const again = await install('--claude');
+  assert.equal(again.code, 0); assert.match(again.out, /^Already linked/);
+  mkdirSync(codex, { recursive: true }); writeFileSync(join(codex, 'SKILL.md'), 'mine');
+  const refused = async kind => { const { code, out, err } = await install('--codex'); assert.equal(code, 1); assert.equal(out, ''); assert.ok(err.startsWith(codex + ' is already there: ' + kind), err); assert.match(err, /Nothing was changed/); };
+  await refused('a folder');
+  assert.equal(readFileSync(join(codex, 'SKILL.md'), 'utf8'), 'mine'); assert.ok(!lstatSync(codex).isSymbolicLink());
+  const other = join(home, 'other'), gone = join(home, 'gone');
+  mkdirSync(other); mkdirSync(gone);
+  for (const elsewhere of [other, gone]) {
+    if (elsewhere === gone) unlinkSync(codex); else rmSync(codex, { recursive: true });
+    symlinkSync(elsewhere, codex, 'junction');
+    if (elsewhere === gone) rmSync(gone, { recursive: true });
+    await refused('a link to ' + elsewhere);
+  }
+  unlinkSync(codex); writeFileSync(codex, 'mine');
+  await refused('a file');
 });

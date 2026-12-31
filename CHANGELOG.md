@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - `design-bridge` command, installed with `npm link`.
 - The plugin connects by itself. The key is persistent, is no longer printed, and `design-bridge rotate` replaces it. Run `rotate` once after upgrading, because 0.2.0 printed the key.
@@ -15,7 +15,7 @@
 - `document`, `styles` and `variables` return short items with hex colours and `{ alias: id }`, which `style.upsert` and `variable.upsert` take back; `styles` and `variables` filter by `query`. `fonts` needs a `query` and returns at most 100 families.
 - Writes take what reads return: hex colours, variable IDs, `$ref` and `{ color, var }` as paints, and `padding`. `{ "var": id }` as a property value binds it at creation. Writing back a value that is already there keeps its variable or text style.
 - A batch is checked before it runs. An unknown operation or property, a missing field, or a `$ref` that is not defined yet is refused with `failedIndex` and `field`, and nothing changes.
-- `"atomic": true` on a command: when it fails, the plugin takes back what ran with Figma's undo, compares the document with its state before, and answers `rolledBack: true`, or `rolledBack: false` with `leftovers`. Off by default until it has been checked in a live Figma.
+- `"atomic": true` on a command: when it fails, the plugin takes back what ran with Figma's undo, compares the document with its state before, and answers `rolledBack: true`, or `rolledBack: false` with `leftovers`. Off by default, because a layer that someone is dragging at the moment of the rollback snaps back.
 - Images travel as base64 `data`; `image.create` no longer takes `bytes`. In a command for `run`, `file` names a local PNG, JPEG, GIF or SVG, in `image.create`, `svg.create` and IMAGE paints. Any other content is refused and nothing is sent.
 - `export` writes PNG, JPG, SVG or PDF by the file extension, with `--scale` or `--max`. `preview` saves a PNG of at most 1568 px. `image` and the `image.get` operation return the original of an image fill. `handoff` takes `--assets` and `--max-nodes`, and saves a preview of at most 1568 px, with a warning, when the full one is over the size limit. A relative path is printed as it was given.
 - `colors` lists the colours of a node with their uses, variables, styles and how many uses are unbound. `palette` gives the main colours of a PNG, JPEG, GIF or node and, with `--points`, the exact colour at a place.
@@ -28,7 +28,10 @@
 - `examples/smoke.json` runs each new kind, property and operation once, on a page of its own.
 - Fixed: writing below a page that was not opened, applying a text style whose font was not loaded, and setting the width of a line.
 - A property that Figma fails to read is named in the node's `warnings`.
-- The agent skill lives in `skill/`.
+- The agent skill lives in `skill/` and is at most 8 KB. `design-bridge install-skill --claude` or `--codex` links it into the agent's folder and replaces nothing.
+- When the bridge stops while a command runs, the CLI says that the outcome is unknown. A waiting panel gives the right reason from the first moment and no longer calls an earlier run in the same document another document.
+- English README, a short Serbian one, MIT licence, and tests on Windows, macOS and Linux with GitHub Actions.
+- Tests compare the operations and defaults in the skill and the README with the plugin, and check every JSON example.
 - A privacy scan runs with `npm test`.
 - A test holds the sizes below their limits.
 

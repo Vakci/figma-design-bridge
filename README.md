@@ -1,87 +1,132 @@
 # Design Bridge
 
-Lokalni Figma plugin za zajednički rad sa coding agentom. Agent čita dokument i šalje JSON komande; plugin pravi i menja prave Figma elemente, komponente, stilove i varijable. Dizajn ostaje potpuno izmenjiv u Figmi.
+[Srpski](README.sr.md)
 
-Node.js 22+ i Figma desktop za Windows. Sam plugin i bridge nemaju npm pakete, build korak, Figma API token ili zaseban OpenAI API ključ. Razgovor i generisanje komandi obavlja agent koji već koristiš. Izdvojeni React primer ima sopstvene frontend zavisnosti.
+Design Bridge lets your coding agent (Claude Code, Codex or another one that can run commands) read and edit the document you have open in Figma. A plugin in Figma, a small service on your computer and the `design-bridge` command pass its instructions on and create native layers, components, Auto Layout, styles and variables, so you can go on editing everything by hand. It needs no Figma API token, no paid Figma plan and no npm packages, and nothing leaves your computer except what your agent sends to its own model.
 
-## Pokretanje
+## Requirements
 
-1. U ovom folderu jednom pokreni `npm link`, zatim `design-bridge start` i ostavi proces uključen. Prvo pokretanje pravi ključ za povezivanje.
-2. U Figma desktop aplikaciji otvori dokument sa pravom izmene. Izaberi **Plugins → Development → Import plugin from manifest…**, otvori ovaj folder i izaberi **manifest.json**. Uvoz radiš samo jednom.
-3. Pokreni **Design Bridge**. Nalazi se među razvojnim pluginima; u novijem interfejsu dostupan je i u **Tools**.
-4. Plugin se povezuje sam, bez unošenja ključa, i sam se vraća posle ponovnog pokretanja servisa. Ako prijavi da ključ nedostaje ili je promenjen, pokreni servis pa ponovo pokreni plugin.
-5. Ostavi plugin otvoren dok radimo. Na kraju klikni **Disconnect**, a servis zaustavi sa Ctrl+C.
+- The Figma desktop app and a free Figma account. A local plugin cannot be loaded in the browser.
+- [Node.js](https://nodejs.org) 22 or newer, and Git.
+- A coding agent that can run terminal commands. You can also type the commands yourself.
 
-```powershell
+So far it has been used with live Figma on Windows only.
+
+## Install
+
+**1. Get the code.** Clone it into a folder inside your home folder and keep it there: Figma loads the plugin from this place, and the [connection key](#security) is stored in it.
+
+```sh
+git clone https://github.com/Vakci/figma-design-bridge.git
+cd figma-design-bridge
+npm link
+```
+
+`npm link` makes `design-bridge` available in every folder. If it is not allowed to, use `node <path to the clone>/cli.mjs` wherever this page says `design-bridge`.
+
+**2. Start the bridge** and leave it running in its own terminal. Do this before the next step: the first start creates the key file, and Figma refuses to run the plugin without it.
+
+```sh
 design-bridge start
 ```
 
-U drugom terminalu, ili kroz agentove alate:
+**3. Import and run the plugin.** In the Figma desktop app open a new design file, choose **Plugins → Development → Import plugin from manifest…** and pick `manifest.json` in the clone. Then run **Plugins → Development → Design Bridge**. The panel says **Connected**, with nothing to paste. Leave it open while you work.
 
-```powershell
+The import is needed once. From then on: `design-bridge start`, then run the plugin in the file you want to work on.
+
+## First command
+
+In a second terminal, in the clone:
+
+```sh
 design-bridge status
-design-bridge document
-design-bridge selection --target ab12cd
+```
+
+```text
+{"connected":true,"target":"ab12cd","document":"Untitled","page":{"id":"0:1","name":"Page 1"},"selection":[]}
+```
+
+`target` stands for this document and this run of the plugin. Every command that reads or changes the document has to carry it, so that nothing lands in a file you did not mean. Put your own code in place of `ab12cd` and build the sample screen in the new file:
+
+```sh
 design-bridge run examples/starter.json --target ab12cd
-design-bridge export 5:20 output/preview.png --target ab12cd
 ```
 
-`ab12cd` zameni oznakom `target` iz odgovora na `status`. Oznaka pripada trenutno povezanom dokumentu; komanda bez nje ili sa oznakom drugog dokumenta (`TARGET_CHANGED`) se ne izvršava. `design-bridge status --wait` čeka da se plugin poveže. ID `5:20` u poslednjem primeru zameni stvarnim ID-jem iz rezultata. `npm run demo -- --target ab12cd` izvršava isti starter primer. Svako novo pokretanje primera pravi novi ekran i komponente; stilovi i varijable se ažuriraju po imenu.
+Figma now shows a screen with a button component in two variants, text styles and color variables (its texts are in Serbian). The answer lists the ID of everything it made under `refs`. Put the one called `screen` in place of `5:20` to save a picture of it:
 
-## U sledećem projektu
-
-Plugin ne mora ponovo da se pravi ili uvozi. Otvori drugi Figma dokument, pokreni Design Bridge i povezaće se sa istim lokalnim servisom. Dok je prethodni dokument povezan, novi panel čeka; klikni **Use this document** da preuzme vezu.
-
-Posle `npm link` u ovom folderu, agent može koristiti komandu `design-bridge` iz bilo kog projekta:
-
-```powershell
-design-bridge status
-design-bridge run dizajn.json --target ab12cd
+```sh
+design-bridge preview 5:20 look.png --target ab12cd
 ```
 
-Primer poruke za novi razgovor:
+One Undo in Figma takes the whole screen back. Next, let your agent do this.
 
-> Koristi Design Bridge. Proveri status i otvoreni dokument, pa napravi dizajn prema ovom briefu: …
+## Install the skill
 
-### Skill za bržu pripremu komandi
+The skill teaches your agent the commands and the rules for working in someone's document. One command links it into the agent's folder:
 
-Skill [design-bridge](skill/SKILL.md) nalazi se u folderu `skill/` i namenjen je radu iz bilo kog projekta. Sadrži postupak ciljanog čitanja i ponovne upotrebe komponenti, kratke recepte i dve Node pomoćne funkcije za nove frame-ove i tekst. Slanje i dalje ide kroz ovaj CLI. Nema dodatnih zavisnosti ni MCP servera.
-
-## Besplatni Figma nalog
-
-Starter primer koristi lokalne komponente, stilove, varijable i jedan podrazumevani režim kolekcije. Ne koristi deljene biblioteke, Dev Mode ili dodatne režime. Plugin poštuje ograničenja Figma naloga; nema zaobilaženja ograničenja plana. Učitavanje lokalnog razvojnog plugina zahteva desktop aplikaciju.
-
-Izvori: [Figma Plugin Quickstart](https://developers.figma.com/docs/plugins/plugin-quickstart-guide/), [varijable](https://help.figma.com/hc/en-us/articles/15339657135383-Guide-to-variables-in-Figma), [ograničenja režima u API-ju](https://developers.figma.com/docs/plugins/api/VariableCollection/).
-
-## Prenos dizajna u kod
-
-```powershell
-design-bridge handoff 5:20 output/moj-dizajn-v1 --target ab12cd
+```sh
+design-bridge install-skill --claude
+design-bridge install-skill --codex
 ```
 
-Komanda čita ceo izabrani frame, stvarne instance i njihove master komponente/varijante, stilove, varijable, tekstualne raspone i CSS koji vraća Figma. Zatim pravi paket sa `design.json`, referentnim `preview.png`, `tokens.css`, `tokens.tailwind.css`, mapom tokena i uputstvom. Folder mora biti nov; izvoz neće prepisati ranije izvezen ili ručno izmenjen kod. Ova operacija ne menja dizajn u Figmi i ne zahteva Dev Mode.
+The first links `~/.claude/skills/design-bridge`, the second `~/.codex/skills/design-bridge`. It is a link to `skill/` in the clone, so `git pull` updates it too. If anything else is already at that path, the command says what it is and changes nothing. For another agent, point it to [skill/SKILL.md](skill/SKILL.md).
 
-Paket je zajednički izvor iz kog agent piše **React, Next.js, HTML/CSS**, uz **Tailwind ili običan CSS**, prema konvencijama ciljnog projekta. Komanda `handoff` sama ne generiše aplikaciju: semantiku, responzivnost i ponašanje agent implementira i proverava. Vektori se dodatno izvoze komandom `export`, a originale slika dodaje `handoff --assets`; font fajlovi nisu uključeni u paket. Brojčani tokeni ostaju bez jedinice, a CSS dužine koriste `calc(var(--token) * 1px)`.
+Start a new conversation in any project and ask for something:
 
-Tokene je moguće koristiti nezavisno od frameworka. Tailwind fajl definiše color utilities za Tailwind v4; izvoz čuva alias veze i selektore režima. CSS nazivi imaju stabilan sufiks izveden iz Figma ID-ja radi izbegavanja kolizija, a `token-map.json` ih povezuje sa originalnim imenima.
+> Use Design Bridge. Check which document is open, then design a pricing card with three plans in a new frame.
 
-Za narednu iteraciju izvezi `moj-dizajn-v2`; agent poredi promene i primenjuje ih u postojećem kodu. Izmene koda se ne sinhronizuju automatski nazad u Figmu.
+### Works well with
 
-### React + Tailwind primer
+The skill covers the mechanics of Figma, not taste. Give your agent your project's design guidelines, or a skill for typography, color, layout or icons, and it will apply them through the bridge.
 
-U `examples/react-tailwind` je implementacija probnog ekrana sa ponovo upotrebljivim `Button` i `DesignPreview` komponentama, pravim izvezenim tokenima, lokalnim Inter fontom i responzivnim rasporedom. Panel ispod prikaza omogućava promenu varijante, teksta i boje, uz vraćanje početnih vrednosti. Promene tog panela važe samo u browser prikazu.
+## Security
 
-```powershell
-cd examples/react-tailwind
-npm ci
-npm run dev
-```
+- **Only this computer.** The service listens on `127.0.0.1:3847` and, where the computer has it, `[::1]:3847`. It refuses to start when another program holds either. The plugin may connect to `http://localhost:3847` and nowhere else.
+- **A key on every request.** Without it a request reads and changes nothing. The service also checks the `Host` and `Origin` headers, so that a web page in your browser cannot send commands.
+- **The key lives long.** It is random, created at the first start, and stays the same until you change it. It is in `.bridge/session.json` and `.bridge/key.html` in the clone, outside Git, and is never printed. Whoever can read these files can read and change a document while the plugin is open in it.
+- **That is why the clone belongs in your home folder.** On macOS and Linux the files are readable by your account only. On Windows they have the permissions of the folder they are in, and a folder such as `C:\work` is often readable by every account.
+- **`design-bridge rotate` replaces the key,** whether the bridge is running or not. The old one stops working at once. Then run the plugin again. Do this if the key was copied anywhere, and once after upgrading from 0.2.0, which printed it.
+- **Not covered: other programs in your own account,** which can read your files anyway.
+- **Not covered: a computer shared by several accounts.** If another account takes port 3847 before your bridge starts, the plugin gives it the key. Do not use Design Bridge on such a computer.
 
-Otvori `http://127.0.0.1:5173`. `npm test` proverava React komponente, a `npm run build` pravi statički build. Detalji integracije, uključujući Next.js, su u `examples/react-tailwind/README.md`.
+A command can create, change and delete layers, styles and variables, but it cannot run code in Figma. Local files enter a document only when a command names them, and only PNG, JPEG, GIF and SVG are accepted. What your agent reads from a document goes to the model it uses, on that provider's terms.
 
-## JSON komande
+## Limits
 
-`design-bridge run file.json --target ab12cd` prima jednu komandu ili `batch` od 1–200 komandi. `ref` daje objektu ime koje ostale komande iste grupe koriste kao `$ime`. Izlazni `refs` sadrži stvarne Figma ID-jeve koje treba koristiti u narednim pozivima. Reference važe samo unutar jedne grupe i samo u poljima za ID; tekst koji počinje sa `$` ostaje tekst.
+- One connected document and one command at a time. The plugin works on the page that is open unless a command names a node elsewhere.
+- A batch holds up to 200 operations and 500 new nodes. A picture may have 5 MB, an SVG 1 MB, and a whole answer 8 MB.
+- A free Figma account is enough. More than one variable mode needs a paid plan, and that part has not been tried on one.
+- Not possible: prototype interactions, publishing a library, FigJam and Slides, or sending changes in code back to Figma.
+- `palette` counts the pixels of a small copy of the picture. A JPEG with thin text gives several near-whites, text that covers under 1% of the picture is missing, and four or more small flat tones between two larger colors can be taken for a soft edge. For vector artwork use `colors`, which is exact.
+
+### When a batch fails
+
+A batch is checked before it runs, and a mistake found then changes nothing. If an operation fails later, what ran before it stays, unless the command says `"atomic": true`. Then the plugin takes the batch back with Figma's undo, compares everything it touched with the state before, and reports:
+
+- `rolledBack: true`: the document is as it was, and the corrected batch can be sent again.
+- `rolledBack: false`: something stayed. A click or an edit of yours while the batch ran splits it, and only the later part is taken back; `recovery` says so. `leftovers` lists what is known to have stayed. It can be empty, so look at the document.
+
+It is off by default because of one case: a layer you are dragging at the very moment of the rollback snaps back to where it was. Redo after a rollback brings the failed batch back. After a batch that your own edit split, one Undo can seem to do nothing; press it again.
+
+## Troubleshooting
+
+| What you see | What to do |
+| --- | --- |
+| Figma: "An error occurred while loading the plugin environment" | The key file does not exist yet. Run `design-bridge start` once, then run the plugin again. |
+| Panel: "The service is not running. Retrying…" | Run `design-bridge start`. The panel connects by itself. |
+| Panel: "The connection key has changed" or "is missing" | Run `design-bridge start` if it is not running, then run the plugin again. Only a new run reads a new key. |
+| Panel: "Another document is connected" or "Another run of this plugin is connected" | One panel holds the connection. Click **Use this document** to move it here, or close the other one. While a command is unfinished the button works only after its time limit of 60 seconds. |
+| `TARGET_CHANGED` | Another document, or a new run of the plugin, is connected. Nothing was sent. Run `design-bridge status` and check the document. |
+| `"connected":false` | The plugin is not open. Run it in Figma; `design-bridge status --wait` waits for it for 60 seconds. |
+| `outcome: "unknown"`, or "The bridge stopped while the command ran" | The command may have run. Look at the document, or ask with `design-bridge result <request-id>`, before you repeat it. The bridge keeps the last 50 answers until it stops. |
+| "Port 3847 is already used", "Version mismatch" | Another program or an older bridge holds the port. Stop it, then run `design-bridge start`. |
+| "The answer would carry … bytes" | Read fewer nodes, or export at a lower `--scale` or `--max`. |
+
+After `git pull`, stop the bridge with Ctrl+C, start it again and run the plugin again.
+
+## Operation reference
+
+You do not need this part to work with an agent; the skill has a shorter form of it. `design-bridge help` lists the commands. This is what `design-bridge run <file>` accepts: one operation, or a `batch` of them.
 
 ```json
 {
@@ -91,97 +136,104 @@ Otvori `http://127.0.0.1:5173`. `npm test` proverava React komponente, a `npm ru
       "op": "node.create",
       "kind": "FRAME",
       "ref": "card",
-      "props": {
-        "name": "Profile card",
-        "width": 360,
-        "height": 160,
-        "layoutMode": "VERTICAL",
-        "primaryAxisSizingMode": "AUTO",
-        "paddingTop": 24,
-        "paddingBottom": 24,
-        "paddingLeft": 24,
-        "paddingRight": 24,
-        "itemSpacing": 12,
-        "cornerRadius": 16,
-        "fills": [{"type": "SOLID", "color": "#F4F2EC"}]
-      },
+      "props": { "name": "Profile card", "width": 360, "layoutMode": "VERTICAL", "padding": 24, "itemSpacing": 12, "cornerRadius": 16, "fills": ["#F4F2EC"] },
       "children": [
-        {
-          "kind": "TEXT",
-          "ref": "title",
-          "props": {
-            "name": "Title",
-            "fontName": {"family": "Inter", "style": "Medium"},
-            "fontSize": 24,
-            "characters": "Zdravo, Figma!",
-            "textAutoResize": "WIDTH_AND_HEIGHT"
-          }
-        }
+        { "kind": "TEXT", "ref": "title", "props": { "characters": "Hello, Figma!", "fontName": { "family": "Inter", "style": "Medium" }, "fontSize": 24, "width": 312, "textAutoResize": "HEIGHT" } }
       ]
     },
-    {"op": "selection.set", "nodeIds": ["$card"]}
+    { "op": "selection.set", "nodeIds": ["$card"] }
   ]
 }
 ```
 
-| Operacija | Polja / rezultat |
+- `ref` names a result. Later operations of the same batch use it as `$card` for an ID, a paint or a `var`, and the answer gives the real IDs in `refs`. Text that starts with `$` stays text, and native `boundVariables` need real IDs.
+- `props` has the names and values of the Figma Plugin API; an unknown name is refused before anything runs. Fonts are loaded for you.
+- A paint in `fills`, `strokes`, the `paints` of a style or a text range is `"#RRGGBB"`, `"#RRGGBBAA"`, a variable ID, `{"color": "#172622", "var": "VariableID:1:2"}`, or a native paint. A picture is `{"type": "IMAGE", "file": "hero.jpg", "scaleMode": "FILL"}`.
+- `{"var": "VariableID:1:3"}` as the value of another property binds it.
+- `padding` is a number, `[vertical, horizontal]` or `[top, right, bottom, left]`. It is the only name that is not Figma's own.
+- `file` is a path relative to the command file. It works in `image.create`, `svg.create`, `palette` and image paints.
+- `"atomic": true` beside `op` takes a failed batch back, as described [above](#when-a-batch-fails).
+
+An operation that changes the document answers `{ "id": … }`, plus what is named below. With `"return": "node"` it answers with the node. The answer to a batch is `{ ok, data, refs }`, with one entry in `data` per operation; a failed one is `{ ok: false, error, failedIndex, field?, completed, refs, mayHaveChanges }`.
+
+**Reading**
+
+| Operation | Fields and result |
 | --- | --- |
-| `context` | Ime dokumenta, stranica i izabrani elementi; koristi je `status`. |
-| `document` | Dokument, stranice, trenutna selekcija i prvih 200 korenskih elemenata aktivne stranice. |
-| `selection` | Izabrani elementi sa decom do dubine 2. |
-| `get` | `nodeId`, opcioni `depth` 0–5; najviše 500 potomaka. `truncated` označava nepotpun prikaz. |
-| `handoff` | `nodeId`, opcioni `maxNodes` 1–2000 (500). Ceo frame i povezani izvori komponenti; izvoz prijavljuje grešku ako premaši limit, umesto odsečenog dizajna. |
-| `styles`, `variables`, `fonts` | Lokalni stilovi, kolekcije/vrednosti varijabli ili dostupni fontovi. |
-| `node.create` | `kind`, `props`, opcioni `parentId`, `ref`, `children`. Vrste: FRAME, RECTANGLE, ELLIPSE, TEXT, COMPONENT, LINE, VECTOR, SECTION. |
-| `image.create` | `file`: putanja do PNG/JPEG/GIF slike od najviše 5.000.000 bajtova, relativna u odnosu na komandni fajl; opcioni `scaleMode`, `props`, `parentId`, `ref`. Pravi pravougaonik sa izmenjivom IMAGE ispunom; dimenzije zadaj kroz `props`. CLI pre slanja menja `file` base64 poljem `data`, a isto važi i za IMAGE ispune. |
-| `image.get` | `nodeId`, opcioni `index` ispune; vraća `hash` i original slike kao base64 `data`. CLI: `design-bridge image <id> <fajl>`. |
-| `node.update` | `nodeId`, `props`, opcioni `parentId` za premeštanje i `index` za redosled unutar tog roditelja. |
-| `node.clone` | `nodeId`, opcioni `props`, `parentId`, `ref`. |
-| `node.delete` | `nodeId`, eksplicitno `confirm: true`. Ne briše stranice/dokument. |
-| `component.instance` | `componentId`, opcioni `parentId`, `props`, `ref`, `componentProperties`. |
-| `component.fromNode` | `nodeId`, opcioni `ref`. Pretvara postojeći element u komponentu uz očuvane osobine i decu. |
-| `component.variants` | `componentIds` sa najmanje dve komponente, opcioni `parentId`, `props`, `ref`. Imena komponenti npr. `State=Default` i `State=Hover`. |
-| `component.property` | `nodeId`, `name`, `type`, `defaultValue`; vraća stvarni ključ nove component property. |
-| `instance.properties` | `nodeId`, `properties` sa stvarnim ključevima svojstava instance. |
-| `style.upsert` | `kind`: PAINT/TEXT/EFFECT/GRID, `name`, `props`, opcioni `ref`. Postojeći lokalni stil istog imena ažurira se bez dupliranja. |
-| `collection.upsert` | `name`, opcioni `modeName`, `ref`. Koristi postojeći podrazumevani režim. |
-| `variable.upsert` | `collectionId`, `name`, `type`: COLOR/FLOAT/STRING/BOOLEAN, `value`, opcioni `modeId`, `scopes`, `ref`. Alias: `"value":{"alias":"$drugaVarijabla"}`. |
-| `variable.bind` | `nodeId`, `field`, `variableId`. Za boje: `field: "fills"` ili `"strokes"`, opcioni `index` (0). Za druge vrednosti koristi Figma variable binding field. `variableId: null` uklanja vezu. |
-| `page.create` | `name`, opcioni `ref`; pravi i aktivira stranicu, u okviru ograničenja plana. |
-| `page.set` | `nodeId` stranice. |
-| `selection.set` | `nodeIds`, opcioni `zoom: false`. |
-| `node.group` | `nodeIds` (1+), opcioni `parentId` (podrazumevano roditelj prvog), `index`, `props`, `ref`. Pravi GROUP od postojećih elemenata. |
-| `node.ungroup` | `nodeId` grupe, frame-a ili boolean operacije; vraća oslobođenu decu. Frame gubi Auto Layout. |
-| `node.boolean` | `operation`: UNION/SUBTRACT/INTERSECT/EXCLUDE, `nodeIds` (2+), opcioni `parentId`, `index`, `props`, `ref`. Rezultat dobija Figma podrazumevanu sivu ispunu; zadaj `props.fills`. |
-| `node.flatten` | `nodeIds` (1+), opcioni `parentId`, `index`, `props`, `ref`. Spaja u jedan VECTOR. |
-| `text.range` | `nodeId` TEXT elementa, `ranges`: niz `{start, end, ...}` sa `fontName`, `fontSize`, `fills`, `textStyleId`, `fillStyleId`, `lineHeight`, `letterSpacing`, `textCase`, `textDecoration`, `hyperlink`. Stilizuje deo teksta; `get` na mešovitom tekstu vraća `textSegments`. |
-| `svg.create` | `svg` ili `file` (putanja do SVG fajla), opcioni `parentId`, `props`, `ref`. |
-| `export` | `nodeId`, `format`: PNG/JPG/SVG/PDF; za PNG i JPG opcioni `scale` 0.1–4 ili `max` (duža strana u pikselima, samo smanjuje). Vraća base64 `data`; CLI komande `export` i `preview` upisuju fajl. |
+| `context` | Name of the document, page and selection; `design-bridge status` uses it. |
+| `document` | Pages, selection and the first 200 nodes directly on the open page. |
+| `selection` | The selected nodes with children to depth 2. |
+| `tree` | `nodeId?` (the open page), `depth?` 0–20 (3), `maxNodes?` up to 2000 (300). One line of text per node. |
+| `find` | One or more of `name`, `type`, `text`, `component`; `in?` a node, `0:0` for all pages; `limit?` up to 500 (50). |
+| `get` | `nodeId`, `depth?` 0–5 (2), at most 500 descendants. Leaves out defaults, which the skill lists. `fields?` picks properties by name; `raw?: true` gives everything in Figma's own form. `vectorPaths` comes only when `fields` names it. |
+| `colors` | `nodeId`, `maxNodes?` up to 5000. Each color with its uses, variables, styles and number of unbound uses. |
+| `palette` | `nodeId` or `file`; `count?` 1–16 (6); `points?` `[[x, y]]` in percent. Main colors of a picture, or of a node as it looks. |
+| `styles`, `variables`, `fonts` | `query?`, a part of the name; `fonts` requires it and gives at most 100 families. |
+| `export` | `nodeId`, `format?` PNG, JPG, SVG or PDF; for PNG and JPG `scale?` 0.1–4 or `max?`, the longer side in pixels, which only shrinks. Gives base64 `data`; `design-bridge export` and `preview` write a file. |
+| `image.get` | `nodeId`, `index?` of the fill. The `hash` and the original picture as base64 `data`; `design-bridge image` writes a file. |
+| `handoff` | `nodeId`, `maxNodes?` 1–2000 (500). Used by `design-bridge handoff`, see below. Fails rather than leave nodes out. |
 
-`props` koristi Figma Plugin API nazive. Podržani su položaj i dimenzije, ispune, potezi (uključujući pojedinačne strane), efekti, uglovi, maske (`isMask`, `maskType`), Auto Layout, constraints, tekst, tipografija, `textTruncation`/`maxLines`, `hyperlink` i povezivanje stilova. Tačna lista je `NODE_PROPS` u `plugin/code.js`; nepodržana polja se odbijaju. Fontovi se učitavaju pre izmene teksta. `fills`/`strokes`/`paints` prihvataju standardne Figma paint objekte, uz pogodnost heksadecimalnih boja `#RRGGBB`/`#RRGGBBAA` za SOLID paint. COLOR varijable takođe prihvataju heksadecimalne boje.
+**Nodes**
 
-Za svojstva cele komponente napravi property komandom `component.property`, pa njegov vraćeni ključ poveži sa detetom preko `props.componentPropertyReferences` (npr. `{"visible":"Checked#…"}` ili `{"characters":"Name#…"}`). Postojeća svojstva u toj mapi treba sačuvati kada dodaješ novo. `props.isExposedInstance: true` na ugnježdenoj instanci u master komponenti prikazuje njena svojstva u panelu roditeljske instance. Figma proverava dozvoljene tipove i opseg tih veza.
+`parentId?`, `props?` and `ref?` work in every operation of this table that makes a node.
 
-## Greške i oporavak
+| Operation | Fields and result |
+| --- | --- |
+| `node.create` | `kind`: FRAME, RECTANGLE, ELLIPSE, TEXT, COMPONENT, LINE, VECTOR, SECTION, POLYGON or STAR; `children?`, a list of nodes with `kind`, `props`, `ref` and `children`. |
+| `node.update` | `nodeId`, `props?`; `parentId?` moves the node, and `index?` beside it sets its place among the children. |
+| `node.clone` | `nodeId`. |
+| `node.delete` | `nodeId`, `confirm: true`. Not for pages. |
+| `node.group` | `nodeIds`, `index?`. |
+| `node.ungroup` | `nodeId` of a group, frame or boolean operation. Answers `{ id, childIds }`. A frame loses its Auto Layout. |
+| `node.boolean` | `operation`: UNION, SUBTRACT, INTERSECT or EXCLUDE; two or more `nodeIds`, `index?`. Without `props.fills` the result is grey. |
+| `node.flatten` | `nodeIds`, `index?`. Gives one VECTOR. |
+| `image.create` | `file`, `scaleMode?` (FILL). A rectangle with an image fill; set its size in `props`. |
+| `svg.create` | `file`, or the text in `svg`. |
+| `text.range` | `nodeId` of a text; `ranges`: `{start, end}` with any of `fontName`, `fontSize`, `fills`, `textStyleId`, `fillStyleId`, `lineHeight`, `letterSpacing`, `textCase`, `textDecoration`, `hyperlink`. |
 
-- Jedna grupa pravi granicu za Figma Undo. Grupa nije atomska transakcija: ako jedna operacija padne, prethodne ostaju primenjene. Rezultat navodi `failedIndex`, `completed`, `refs` i `mayHaveChanges`. Neispravan novokreirani element se uklanja; izmene postojećeg elementa mogu biti delimične.
-- Nakon greške prvo pročitaj dokument. Ne ponavljaj celu grupu automatski. Vrati je kroz Figma Undo ili popravi samo neuspeli deo.
-- Čitanje problematične komponente vraća dostupne podatke i `warnings`, tako da se konflikt može popraviti. Za prebacivanje varijante menjaj `Style` na instanci; promena vrednosti na glavnoj komponenti menja definiciju i može napraviti duplikat.
-- Ako odgovor kasni preko 60 sekundi nakon preuzimanja komande, ishod je nepoznat. Servis blokira nove komande do prijema rezultata ili novog povezivanja, posle kog je ishod `unknown`. Koristi `design-bridge result <request-id>` i sačekaj. Rezultati poslednjih 50 komandi postoje samo u memoriji servisa.
-- Ako je plugin zatvoren tokom izvršavanja, rezultat može biti izgubljen. Proveri dokument pre ponovnog pokretanja servisa i bilo kakvog ponavljanja. Restart ne poništava izmene u Figmi.
-- Ako `design-bridge start` javi da port 3847 drži drugi program ili druga verzija, zaustavi taj proces. Ako servis već radi, komanda to javi i ne pokreće drugi.
-- Promene `plugin/code.js` i `plugin/ui.html` zahtevaju ponovno pokretanje plugina (ili Figma hot reload). Pre izmena koda prekini vezu kada nema aktivne komande.
+**Components**
 
-## Opseg prve verzije
+| Operation | Fields and result |
+| --- | --- |
+| `component.fromNode` | `nodeId`, `ref?`. Turns an existing node into a component. |
+| `component.variants` | Two or more `componentIds` with names such as `State=Default` and `State=Hover`; `parentId?`, `props?`, `ref?`. |
+| `component.instance` | `componentId` of a component, or of a set with `variant?` such as `{"Size": "Large"}`; `componentProperties?`, `parentId?`, `props?`, `ref?`. |
+| `component.property` | `nodeId`, `name`, `type`, `defaultValue`. Answers with the full `propertyName`. |
+| `component.property.update` | `nodeId`, `propertyName`, and `name?` or `defaultValue?`. Answers with `propertyName`, which changes with the name. |
+| `component.property.delete` | `nodeId`, `propertyName`, `confirm: true`. |
+| `instance.properties` | `nodeId`, `properties` by their full names. |
+| `instance.swap` | `nodeId`, `componentId`, `variant?`. |
+| `instance.detach` | `nodeId`, `ref?`. Use the ID in the answer from then on. Instances around a nested one are detached too. |
 
-Jedan aktivan dokument, sekvencijalne grupe, maksimalno 500 novih elemenata po komandi. HTTP tela su ograničena na 8 MiB, a izvoz na 1.5 MB pre JSON kodiranja. Nema proizvoljnog izvršavanja JavaScripta, cloud servisa, automatskog objavljivanja biblioteke ili naprednih prototip interakcija.
+To let a component property control a layer, give the layer `props.componentPropertyReferences`, such as `{"characters": "Label#1:21"}` or `{"visible": "Icon#1:22"}`, and keep the entries that are there. `isExposedInstance: true` on an instance inside a component shows its properties on the outer instance.
 
-Servis sluša samo na `127.0.0.1:3847` i, gde postoji IPv6 loopback, na `[::1]:3847`; ne pokreće se ako tu adresu drži drugi program. Figma panel mu pristupa preko `localhost:3847`, dozvoljenog u manifestu. Svaki zahtev zahteva nasumičan lokalni ključ, uz proveru Host i Origin zaglavlja. Ključ je trajan i stoji u fajlovima `.bridge/session.json` i `.bridge/key.html`, izuzetim iz Gita; nemoj ih deliti ili kopirati u dokument. `design-bridge rotate` ga menja; pokreni je jednom posle prelaska sa verzije 0.2.0, koja je ključ ispisivala u terminalu. Figma i sam agent i dalje imaju sopstveni uobičajeni način obrade podataka.
+**Styles, variables and pages**
 
-## Provera
+An upsert works on the object with the same name, or makes it. With `id` it changes that object, the name included, and needs only what changes.
 
-```powershell
-npm test
+| Operation | Fields and result |
+| --- | --- |
+| `style.upsert` | `kind`: PAINT, TEXT, EFFECT or GRID; `name`, `props?`, `ref?`, `id?`. |
+| `style.delete` | `styleId`, `confirm: true`. |
+| `collection.upsert` | `name`, `modeName?` for its first mode, `ref?`, `id?`. |
+| `collection.mode` | `collectionId`, `name`. Adds a mode; with `modeId?`, an ID or a name, renames that one. |
+| `collection.delete` | `collectionId`, `confirm: true`. Its variables go with it. |
+| `variable.upsert` | `collectionId`, `name`, `type`: COLOR, FLOAT, STRING or BOOLEAN; `value` with `modeId?`, or `values` by mode; `scopes?`, `description?`, `codeSyntax?`, `ref?`, `id?`. A value can be `{"alias": "VariableID:1:2"}`. |
+| `variable.delete` | `variableId`, `confirm: true`. |
+| `variable.bind` | `nodeId`, `field`, `variableId` (`null` removes it); for `fills` and `strokes` `index?` of the paint. |
+| `page.create` | `name`, `ref?`. Opens the new page. |
+| `page.update` | `nodeId`, `name`. |
+| `page.set` | `nodeId`. Opens the page. |
+| `selection.set` | `nodeIds`, `zoom?: false`. Answers `{ ids }`. |
+
+### From design to code
+
+```sh
+design-bridge handoff 5:20 handoff-v1 --assets --target ab12cd
 ```
 
-Testovi koriste Node standardnu biblioteku: autentifikacija, Host/Origin zaštita, povezivanje samo jednog dokumenta, dostava bez dupliranja, oporavak zakasnelih odgovora, validacija operacija, čišćenje neispravnih kreiranja i inicijalizacija panela u ograničenom iframe okruženju. To nisu zamena za test u Figmi. Starter primer je napravljen i ponovo pročitan u Figma desktop aplikaciji na korisnikovom besplatnom nalogu; PNG pregled je u `output/starter-preview.png`.
+This writes a new folder with the whole frame and its components as `design.json`, a `preview.png`, the tokens as CSS and Tailwind v4 files, the original pictures and instructions. Your agent writes the React, Next.js or HTML from it, in the style of your project; the command itself does not generate an application. An existing folder is never overwritten, so export the next version into a new one. [examples/react-tailwind](examples/react-tailwind) is a screen made this way.
+
+## License
+
+[MIT](LICENSE). Changes and measured sizes are in [CHANGELOG.md](CHANGELOG.md); rules for working on the code are in [AGENTS.md](AGENTS.md).
