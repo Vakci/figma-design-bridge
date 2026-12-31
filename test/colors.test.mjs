@@ -137,6 +137,16 @@ test('a flat colour on the line between two others stays, and so does a gradient
   assert.equal(quantize([...fill(100, white), ...fill(50, black), ...between(white, black, 90)]).length, 6);
 });
 
+test('the faint shades that a JPEG leaves beside its shapes go to the flat colour, and a second flat colour that near stays', () => {
+  // Seen in live Figma: a JPEG logo of three flat colours gave two near-whites of 2% each, 3 to 9 per channel from the background.
+  const shade = (...offset) => CREAM.map((value, i) => value + offset[i]);
+  const warm = [[3, 0, -4], [4, 0, -4], [3, 1, -5], [2, 0, -3]], cool = [[-6, 0, 9], [-5, 0, 8], [-6, 1, 9], [-7, 0, 9]];
+  const shades = [...warm, ...cool].flatMap(offset => fill(5, shade(...offset))); // 4% of the picture, each shade 0.5%.
+  assert.deepEqual(quantize([...fill(680, CREAM), ...fill(150, INK), ...fill(130, RED), ...shades]),
+    [{ hex: shown(CREAM), share: 0.72 }, { hex: shown(INK), share: 0.15 }, { hex: shown(RED), share: 0.13 }]);
+  assert.deepEqual(quantize([...fill(900, CREAM), ...fill(100, shade(5, 5, 5))]).map(item => item.hex), [shown(CREAM), shown(shade(5, 5, 5))]);
+});
+
 test('transparent pixels do not count, and an empty or tiny picture is no error', () => {
   assert.deepEqual(quantize([...fill(90, [255, 0, 0, 0]), ...fill(10, RED)]), [{ hex: shown(RED), share: 1 }]);
   assert.deepEqual(quantize(fill(10, [0, 0, 0, 0])), []); assert.deepEqual(quantize([]), []);

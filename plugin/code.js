@@ -608,7 +608,8 @@ function joinEdges(colors, total) {
     for (const item of colors) {
       if (!item.weight || item === b || item.weight > b.weight || !shades && (item.weight === b.weight || item.weight >= total * 0.05)) continue;
       const at = length && Math.min(1, Math.max(0, along.reduce((sum, value, i) => sum + value * (item.rgb[i] - a.rgb[i]), 0) / length));
-      if (apart(item.rgb, a.rgb.map((value, i) => value + at * along[i])) <= 12) steps.push({ item, end: at > 0.5 ? b : a }); // 2 per channel
+      // 2 per channel; 7 for a shade under 1%: seen in live Figma, a JPEG leaves such shades beside its shapes, 2% of a logo as two near-whites.
+      if (apart(item.rgb, a.rgb.map((value, i) => value + at * along[i])) <= (shades && item.weight < total * MIN_SHARE ? 150 : 12)) steps.push({ item, end: at > 0.5 ? b : a });
     }
     const blends = steps.filter(({ item }) => shades || item.weight < total * MIN_SHARE || steps.filter(other => other.item.weight * 4 >= item.weight).length > 3);
     if (!shades && blends.reduce((sum, { item }) => sum + item.weight, 0) > total / 5) return;
@@ -737,9 +738,10 @@ async function record(commands) {
   return before;
 }
 /** { state, partial, parents }: no state when it could not be read, null when the object does not exist, partial when some of it is missing. */
-async function observe(objectId, { kind, deep, made }, budget) {
+async function observe(objectId, { kind, deep, made, node }, budget) {
   try {
-    const value = await OBJECTS[kind].find(objectId);
+    // A node that the batch made is at hand. Seen in live Figma: asking for one that an undo took away costs a third of a second, each time.
+    const value = node ? !node.removed && node : await OBJECTS[kind].find(objectId);
     if (!value) return { state: null };
     if (made) {
       const parents = [];
@@ -754,7 +756,7 @@ async function observe(objectId, { kind, deep, made }, budget) {
 }
 /** Notes an object that the batch made. */
 function made(value, kind, context) {
-  if (context.before && !context.before.has(value.id)) context.before.set(value.id, { kind, made: true });
+  if (context.before && !context.before.has(value.id)) context.before.set(value.id, Object.assign({ kind, made: true }, kind === 'node' && { node: value }));
   if (context.mark) renewMark(context.mark); // Making it was the write.
   return value;
 }
@@ -847,11 +849,12 @@ async function rollback(context) {
   return { leftovers, refs, split: mark.broken || before !== undefined && before !== start || after !== mark.end && typeof after === 'string' && after.startsWith(mark.id + ':') || whole && last !== undefined && last !== found };
 }
 /** The refs of a failed batch without those of objects that a cleanup, a delete or an undo took away. */
-async function livingRefs({ refs }) {
+async function livingRefs({ refs, before }) {
   const living = {};
   for (const ref of Object.keys(refs)) {
     const value = refs[ref], kind = { S: 'style', VariableID: 'variable', VariableCollectionId: 'collection' }[value.split(':')[0]] || 'node';
-    try { if (await OBJECTS[kind].find(value)) living[ref] = value; } catch (_) { /* Not known to be there. */ }
+    const { node } = before && before.get(value) || {}; // As in observe(): no question to Figma about a node that the batch made.
+    try { if (node ? !node.removed : await OBJECTS[kind].find(value)) living[ref] = value; } catch (_) { /* Not known to be there. */ }
   }
   return living;
 }

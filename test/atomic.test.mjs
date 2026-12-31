@@ -571,3 +571,18 @@ both(`${RUNS} random batches`, async (merged, t) => {
   t.diagnostic(JSON.stringify(tally));
   for (const [name, count] of Object.entries(tally)) assert.ok(count > RUNS / (['warned of Undo', 'same as its twin'].includes(name) ? 200 : 30), `${name}: only ${count}`);
 });
+test('the check after a rollback asks Figma for no node that the batch made', async () => {
+  // Seen in live Figma: asking for a node that an undo took away costs a third of a second, so a batch of 480 new nodes took two minutes to roll back.
+  const asked = [];
+  for (const rows of [3, 40]) {
+    const { fake, figma, run, before } = await open('works');
+    let lookups = 0;
+    replace(figma, 'getNodeByIdAsync', original => id => { lookups++; return original(id); });
+    const children = Array.from({ length: rows }, (_, i) => ({ kind: 'TEXT', props: { characters: 'Row ' + i } }));
+    const result = await run(atomic(create('FRAME', { ref: 'card', children }), create('RECTANGLE', { ref: 'box' }), FAILS));
+    honest(result, fake, before, rows + ' rows');
+    assert.equal(result.rolledBack, true, rows + ' rows');
+    asked.push(lookups);
+  }
+  assert.equal(asked[1], asked[0], 'the number of questions to Figma grows with the number of nodes made');
+});
