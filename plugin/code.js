@@ -14,7 +14,7 @@ const MAX_BYTES = 5000000; // Of one image, and of all `data` in one answer: as 
 const MAX_ANSWER = 8000000; // Of everything one answer holds, in UTF-8. The rest of the 8 MiB is for the envelope, an error and its leftovers.
 const FACTORIES = { FRAME: 'createFrame', RECTANGLE: 'createRectangle', ELLIPSE: 'createEllipse', TEXT: 'createText', COMPONENT: 'createComponent', LINE: 'createLine', VECTOR: 'createVector', SECTION: 'createSection', POLYGON: 'createPolygon', STAR: 'createStar' };
 const READ_OPS = new Set(['context', 'document', 'selection', 'get', 'tree', 'find', 'colors', 'palette', 'styles', 'variables', 'fonts', 'export', 'image.get', 'handoff']);
-const ATOMIC_DEFAULT = false; // Whether a failed batch is taken back when the command does not say. A check in live Figma decides it.
+const ATOMIC_DEFAULT = false; // Whether a failed batch is taken back when the command does not say. Off: in live Figma a rollback also took back a drag the person was still holding.
 // What an atomic batch reads before it starts, to compare after an undo.
 const RECORD_LIMIT = 2000; // Nodes; an object with more below it than that is reported as unchecked.
 const LEAVES_NODES = new Set(['node.clone', 'component.instance', 'selection.set', 'page.set']); // Mutating, but the nodes they name stay as they are.
