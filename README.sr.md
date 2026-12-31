@@ -25,11 +25,12 @@ npm link
 design-bridge install-skill --claude
 ```
 
-Za Codex piši `--codex`. Folder ostavi tu gde jeste: Figma iz njega učitava plugin.
+Za Codex poslednji red promeni u `design-bridge install-skill --codex`. Folder ostavi tu gde jeste: Figma iz njega učitava plugin.
+Druga mogućnost: samo uputi svog agenta na ovaj repo i zamoli ga da ga instalira.
 
 **2. Pokreni ga.** Otvori nov razgovor sa agentom i reci: **Pokreni Design Bridge.**
 
-**3. Otvori plugin u Figmi.** Prvi put ga uvezi: u Figma desktop aplikaciji otvori dizajn fajl, izaberi **Plugins → Development → Import plugin from manifest…** i u folderu iz prvog koraka izaberi `manifest.json`. Zatim pokreni **Plugins → Development → Design Bridge**. Pored Figmine trake sa alatima pojavi se mali prozor **Design Bridge**. U panel se otvori samo kad nešto traži tvoju pažnju.
+**3. Otvori plugin u Figmi.** Prvi put ga uvezi: u Figma desktop aplikaciji otvori dizajn fajl, izaberi **Plugins → Development → Import plugin from manifest…** i u folderu iz prvog koraka izaberi `manifest.json`. Zatim pokreni **Plugins → Development → Design Bridge**. Na dnu platna pojavi se mali prozor **Design Bridge**. U panel se otvori samo kad nešto traži tvoju pažnju.
 
 **4. Traži šta ti treba.** Na primer:
 
