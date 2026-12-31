@@ -93,7 +93,7 @@ test('an exported picture costs at most 1.4 bytes on the wire per byte, plus 200
   for (const size of answers) within('export', size, 1.4 * picture.length + 200);
 });
 
-test('the starter batch builds the same document as the one 0.2.0 was measured with', async () => {
+test('the starter batch builds the same document as the one 0.2.0 was measured with, its texts aside', async () => {
   async function build(batch) {
     const { run } = loadPlugin(createFake()), read = async command => { const { ok, error, data } = await run(command); assert.equal(ok, true, error); return JSON.parse(JSON.stringify(data)); };
     const { ok, error, refs } = await run(batch);
@@ -102,5 +102,9 @@ test('the starter batch builds the same document as the one 0.2.0 was measured w
   }
   const old = json('fixtures/starter-batch-0.2.0.json');
   assert.equal(bytes(JSON.stringify(old)), 7041);
-  assert.deepEqual(await build(starter), await build(old));
+  // The starter is in English now and the recording stays as it was measured, so it is built with today's texts.
+  const texts = /(?<="characters":)"(?:[^"\\]|\\.)*"/g, copy = JSON.stringify(starter).match(texts);
+  const reworded = JSON.parse(JSON.stringify(old).replace(texts, () => copy.shift()));
+  assert.equal(copy.length, 0);
+  assert.deepEqual(await build(starter), await build(reworded));
 });

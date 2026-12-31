@@ -52,7 +52,7 @@ design-bridge status
 design-bridge run examples/starter.json --target ab12cd
 ```
 
-Figma now shows a screen with a button component in two variants, text styles and color variables (its texts are in Serbian). The answer lists the ID of everything it made under `refs`. Put the one called `screen` in place of `5:20` to save a picture of it:
+Figma now shows a screen with a button component in two variants, text styles and color variables. The answer lists the ID of everything it made under `refs`. Put the one called `screen` in place of `5:20` to save a picture of it:
 
 ```sh
 design-bridge preview 5:20 look.png --target ab12cd

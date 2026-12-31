@@ -13,8 +13,8 @@ try {
   assert.match(secondary, /bg-white/);
   assert.match(secondary, /disabled=""/);
   assert.match(secondary, /type="button"/);
-  const design = renderToStaticMarkup(React.createElement(DesignPreview, { primaryLabel: 'Novi tekst', primaryVariant: 'secondary' }));
-  assert.match(design, /Novi tekst/);
+  const design = renderToStaticMarkup(React.createElement(DesignPreview, { primaryLabel: 'New text', primaryVariant: 'secondary' }));
+  assert.match(design, /New text/);
   assert.match(design, /<h1 /);
   assert.equal((design.match(/<button /g) || []).length, 2);
   console.log('React variants, editable label, semantic controls and HTML escaping: passed.');

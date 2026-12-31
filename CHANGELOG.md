@@ -45,6 +45,7 @@
 - Tests compare the operations and defaults in the skill and the README with the plugin, and check every JSON example.
 - A privacy scan runs with `npm test`.
 - A test holds the sizes below their limits.
+- The starter example and the React example are in English.
 
 ### 0.3 in live Figma
 
@@ -69,7 +70,7 @@ What the CLI prints for the same document, line end included, on the fake that i
 
 | | 0.2.0 | Now | Limit |
 | --- | ---: | ---: | ---: |
-| Starter batch, request (24, now 20 operations) | 7,041 | 6,006 | 6,100 |
+| Starter batch, request (24, now 20 operations) | 7,041 | 5,984 | 6,100 |
 | Starter batch, answer | 21,542 | 1,287 | 1,723 |
 | Starter batch, answer when it was taken back | | 119 | 400 |
 | `get` of the screen, depth 2 (16 nodes) | 25,049 | 4,437 | 4,880 |

@@ -13,29 +13,29 @@
   {"op":"style.upsert","kind":"TEXT","name":"Bridge/Body","ref":"body","props":{"fontName":{"family":"Inter","style":"Regular"},"fontSize":16,"lineHeight":{"unit":"PERCENT","value":130}}},
   {"op":"style.upsert","kind":"TEXT","name":"Bridge/Caption","ref":"caption","props":{"fontName":{"family":"Inter","style":"Medium"},"fontSize":12,"lineHeight":{"unit":"PERCENT","value":130}}},
   {"op":"node.create","kind":"COMPONENT","ref":"primary","props":{"name":"Style=Primary","layoutMode":"HORIZONTAL","primaryAxisSizingMode":"AUTO","counterAxisSizingMode":"AUTO","padding":[16,24],"itemSpacing":8,"cornerRadius":12,"fills":["$accent"]},"children":[
-    {"kind":"TEXT","props":{"name":"Label","characters":"Počnimo zajedno  ↗","textStyleId":"$body","fills":["#172622"],"textAutoResize":"WIDTH_AND_HEIGHT"}}
+    {"kind":"TEXT","props":{"name":"Label","characters":"Let's start together  ↗","textStyleId":"$body","fills":["#172622"],"textAutoResize":"WIDTH_AND_HEIGHT"}}
   ]},
   {"op":"node.create","kind":"COMPONENT","ref":"secondary","props":{"name":"Style=Secondary","layoutMode":"HORIZONTAL","primaryAxisSizingMode":"AUTO","counterAxisSizingMode":"AUTO","padding":[16,24],"itemSpacing":8,"cornerRadius":12,"fills":["#FFFFFF"]},"children":[
-    {"kind":"TEXT","props":{"name":"Label","characters":"Istraži komponente","textStyleId":"$body","fills":["#172622"],"textAutoResize":"WIDTH_AND_HEIGHT"}}
+    {"kind":"TEXT","props":{"name":"Label","characters":"Explore components","textStyleId":"$body","fills":["#172622"],"textAutoResize":"WIDTH_AND_HEIGHT"}}
   ]},
   {"op":"component.variants","componentIds":["$primary","$secondary"],"ref":"buttons","props":{"name":"Bridge / Button","x":1180,"y":80,"layoutMode":"VERTICAL","primaryAxisSizingMode":"AUTO","counterAxisSizingMode":"AUTO","padding":24,"itemSpacing":16,"fills":["#E8EBE5"]}},
   {"op":"node.create","kind":"FRAME","ref":"screen","props":{"name":"Design Bridge / Starter","x":80,"y":80,"width":1040,"height":760,"layoutMode":"VERTICAL","primaryAxisSizingMode":"AUTO","counterAxisSizingMode":"FIXED","padding":[48,56],"itemSpacing":32,"cornerRadius":24,"fills":["$paper"]},"children":[
     {"kind":"FRAME","props":{"name":"Header","layoutMode":"HORIZONTAL","width":928,"height":32,"primaryAxisSizingMode":"FIXED","counterAxisSizingMode":"AUTO","primaryAxisAlignItems":"SPACE_BETWEEN","counterAxisAlignItems":"CENTER","fills":[]},"children":[
       {"kind":"TEXT","props":{"name":"Wordmark","characters":"↔  DESIGN BRIDGE","textStyleId":"$body","fills":["#172622"],"textAutoResize":"WIDTH_AND_HEIGHT","fontName":{"family":"Inter","style":"Medium"}}},
-      {"kind":"TEXT","props":{"name":"Edition","characters":"01 / ZAJEDNIČKI RAD","textStyleId":"$caption","fills":["#172622"],"textAutoResize":"WIDTH_AND_HEIGHT"}}
+      {"kind":"TEXT","props":{"name":"Edition","characters":"01 / WORKING TOGETHER","textStyleId":"$caption","fills":["#172622"],"textAutoResize":"WIDTH_AND_HEIGHT"}}
     ]},
     {"kind":"FRAME","props":{"name":"Intro","layoutMode":"VERTICAL","primaryAxisSizingMode":"AUTO","counterAxisSizingMode":"AUTO","itemSpacing":18,"fills":[]},"children":[
-      {"kind":"TEXT","props":{"name":"Eyebrow","characters":"TVOJA IDEJA. NAŠ RADNI PROSTOR.","textStyleId":"$caption","fills":["#65716B"],"textAutoResize":"WIDTH_AND_HEIGHT"}},
-      {"kind":"TEXT","props":{"name":"Headline","characters":"Od ideje do dizajna.\nU istom ritmu.","textStyleId":"$heading","fills":["#172622"],"textAutoResize":"WIDTH_AND_HEIGHT"}},
-      {"kind":"TEXT","props":{"name":"Description","characters":"Razgovaramo, kreiramo i doterujemo — direktno u Figmi.\nSvaki element ostaje tvoj za sledeću ideju.","textStyleId":"$body","fills":["#65716B"],"textAutoResize":"WIDTH_AND_HEIGHT"}}
+      {"kind":"TEXT","props":{"name":"Eyebrow","characters":"YOUR IDEA. OUR WORKSPACE.","textStyleId":"$caption","fills":["#65716B"],"textAutoResize":"WIDTH_AND_HEIGHT"}},
+      {"kind":"TEXT","props":{"name":"Headline","characters":"From idea to design.\nIn the same rhythm.","textStyleId":"$heading","fills":["#172622"],"textAutoResize":"WIDTH_AND_HEIGHT"}},
+      {"kind":"TEXT","props":{"name":"Description","characters":"We talk, create and refine, right in Figma.\nEvery element stays yours for the next idea.","textStyleId":"$body","fills":["#65716B"],"textAutoResize":"WIDTH_AND_HEIGHT"}}
     ]},
     {"kind":"FRAME","ref":"actions","props":{"name":"Actions","layoutMode":"HORIZONTAL","primaryAxisSizingMode":"AUTO","counterAxisSizingMode":"AUTO","itemSpacing":12,"fills":[]}},
     {"kind":"FRAME","ref":"card","props":{"name":"Your toolkit","width":928,"height":170,"layoutMode":"VERTICAL","primaryAxisSizingMode":"AUTO","counterAxisSizingMode":"FIXED","padding":[28,32],"itemSpacing":16,"cornerRadius":16,"fills":["$ink"],"topLeftRadius":{"var":"$radius"}},"children":[
-      {"kind":"TEXT","props":{"name":"Card eyebrow","characters":"JEDAN DOKUMENT. SVE NA SVOM MESTU.","textStyleId":"$caption","fills":["#C3EF72"],"textAutoResize":"WIDTH_AND_HEIGHT"}},
-      {"kind":"TEXT","props":{"name":"Card title","characters":"Komponente + stilovi + varijable","textStyleId":"$body","fills":["#FFFFFF"],"textAutoResize":"WIDTH_AND_HEIGHT","fontName":{"family":"Inter","style":"Medium"},"fontSize":28}},
-      {"kind":"TEXT","props":{"name":"Card body","characters":"Pravi Figma elementi. Auto Layout. Spremno za naš sledeći projekat.","textStyleId":"$body","fills":["#BCC8C0"],"textAutoResize":"WIDTH_AND_HEIGHT"}}
+      {"kind":"TEXT","props":{"name":"Card eyebrow","characters":"ONE DOCUMENT. EVERYTHING IN ITS PLACE.","textStyleId":"$caption","fills":["#C3EF72"],"textAutoResize":"WIDTH_AND_HEIGHT"}},
+      {"kind":"TEXT","props":{"name":"Card title","characters":"Components + styles + variables","textStyleId":"$body","fills":["#FFFFFF"],"textAutoResize":"WIDTH_AND_HEIGHT","fontName":{"family":"Inter","style":"Medium"},"fontSize":28}},
+      {"kind":"TEXT","props":{"name":"Card body","characters":"Real Figma elements. Auto Layout. Ready for our next project.","textStyleId":"$body","fills":["#BCC8C0"],"textAutoResize":"WIDTH_AND_HEIGHT"}}
     ]},
-    {"kind":"TEXT","props":{"name":"Footer","characters":"NAPRAVLJENO KROZ DESIGN BRIDGE     ·     LOKALNO POVEZANO","textStyleId":"$caption","fills":["#65716B"],"textAutoResize":"WIDTH_AND_HEIGHT"}}
+    {"kind":"TEXT","props":{"name":"Footer","characters":"MADE WITH DESIGN BRIDGE     ·     CONNECTED LOCALLY","textStyleId":"$caption","fills":["#65716B"],"textAutoResize":"WIDTH_AND_HEIGHT"}}
   ]},
   {"op":"component.instance","componentId":"$primary","parentId":"$actions","ref":"cta"},
   {"op":"component.instance","componentId":"$secondary","parentId":"$actions","ref":"ctaSecondary"},
