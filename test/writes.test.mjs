@@ -88,8 +88,8 @@ test('a text that follows a style keeps following it when its own reading is wri
   const { read, raw } = open(), font = { family: 'Inter', style: 'Bold' };
   const { id: textStyleId } = await read({ op: 'style.upsert', kind: 'TEXT', name: 'Body', props: { fontName: font, fontSize: 16, lineHeight: { unit: 'PERCENT', value: 130.001 } } });
   const { id } = await read({ op: 'node.create', kind: 'TEXT', props: { characters: 'Hello world', textStyleId } });
-  const { fontName, fontSize, lineHeight, ...short } = await read({ op: 'get', nodeId: id });
-  assert.equal(short.textStyleId, textStyleId);
+  const { fontName, fontSize, lineHeight, textStyleId: applied } = await read({ op: 'get', nodeId: id, fields: ['fontName', 'fontSize', 'lineHeight', 'textStyleId'] });
+  assert.equal(applied, textStyleId); assert.equal(fontSize, 16);
   await read({ op: 'node.update', nodeId: id, props: { textStyleId, fontName, fontSize, lineHeight, name: 'Body' } });
   assert.equal((await raw(id)).textStyleId, textStyleId); assert.equal((await raw(id)).name, 'Body', 'the name of the style is not a name of the node');
   // An override still ends the link, as in Figma; '' is what a read shows for no style.

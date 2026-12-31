@@ -116,6 +116,21 @@ test('an answer holds at most 5,000,000 bytes of data and fails at the operation
   assert.equal((await run(get(large))).ok, true, 'each command starts from zero');
 });
 
+test('an answer that the bridge would refuse stops at the operation that crosses the limit', async () => {
+  const { read, run, shape } = open(), whole = shape(9, 9, png(LIMIT)).id, body = result => Buffer.byteLength(JSON.stringify(result));
+  // Two bytes per letter, so that counting letters would let it pass.
+  const text = async letters => ({ op: 'get', nodeId: (await read({ op: 'node.create', kind: 'TEXT', props: { characters: 'é'.repeat(letters), name: 'Long' } })).id, fields: ['characters'] });
+  const fits = await run(batch({ op: 'export', nodeId: whole }, await text(600000)));
+  assert.equal(fits.ok, true, fits.error); assert.ok(body(fits) < 8 * 1024 * 1024);
+  const result = await run(batch({ op: 'export', nodeId: whole }, await text(800000), { op: 'node.create', kind: 'FRAME' }));
+  assert.equal(result.ok, false); assert.match(result.error, /over the limit of 8000000.*fewer/); assert.equal(result.failedIndex, 1);
+  assert.equal(result.completed.length, 1); assert.ok(body(result) < 8 * 1024 * 1024);
+  // Counted in UTF-8 as it is sent, the refs too.
+  const { evaluate } = loadPlugin(createFake()), value = ['a', 'é', '€', '😀', '\n', { x: 1 }];
+  assert.equal(evaluate('wireSize')(value), body(value));
+  assert.equal(evaluate("(() => { const context = { refs: {}, size: 0 }; remember('hero', { id: '1:23' }, context); return context.size; })()"), body(['hero', '1:23']));
+});
+
 test('image.get names what is not there', async () => {
   const { figma, read, refused } = open(), node = figma.createRectangle(), image = figma.createImage(Uint8Array.from(png()));
   await refused({ op: 'image.get', nodeId: node.id }, new RegExp(node.id + '.*no image fill'));
@@ -221,6 +236,14 @@ test('export writes the format of the file name and prints only the path', async
   }
 });
 
+test('a relative path is printed as it was given', async t => {
+  const { cli, dir, read, shape } = await openLive(t), { id } = shape(40, 40), photo = await read({ op: 'image.create', data: base64(jpg()) }), near = relative(process.cwd(), dir);
+  for (const [command, node, name, saved = name] of [['export', id, 'a.png'], ['preview', id, 'new/b.png'], ['image', photo.id, 'c.jpg'], ['image', photo.id, 'new/d.png', 'new/d.png.jpg']]) {
+    const { code, out, err } = await cli([command, node, near + '/' + name, ...target]);
+    assert.equal(code, 0, err); assert.equal(out, near + '/' + saved + '\n'); assert.ok(existsSync(join(dir, saved)));
+  }
+});
+
 test('preview is a PNG of at most 1568 pixels', async t => {
   const { cli, dir, commands, shape } = await openLive(t), { id, settings } = shape(4000, 2000), path = join(dir, 'look.png');
   assert.deepEqual(await cli(['preview', id, path, ...target]).then(({ code, out, err }) => ({ code, out, err })), { code: 0, out: path + '\n', err: '' });
@@ -263,4 +286,19 @@ test('handoff --assets saves each picture once and says which it could not', asy
   assert.equal(again.code, 1); assert.match(again.err, /EEXIST/);
   const plain = await cli(['handoff', id, join(dir, 'plain'), ...target]);
   assert.equal(plain.json.files.length, 6); assert.ok(!existsSync(join(dir, 'plain', 'assets')));
+});
+
+test('handoff takes a smaller preview when the full one is over the limit, and says why', async t => {
+  const { cli, dir, figma, commands } = await openLive(t), frame = figma.createFrame(), settings = [];
+  frame.resize(4000, 2000);
+  let small = png(700, 6);
+  Object.defineProperty(frame, 'exportAsync', { value: async ({ constraint }) => { settings.push({ ...constraint }); return Uint8Array.from(constraint.type === 'SCALE' ? png(LIMIT + 1) : small); } });
+  const { code, json, err } = await cli(['handoff', frame.id, join(dir, 'package'), ...target]);
+  assert.equal(code, 0, err);
+  assert.deepEqual(commands.map(({ op }) => op), ['handoff', 'export', 'export']); assert.deepEqual(settings, [{ type: 'SCALE', value: 1 }, { type: 'WIDTH', value: 1568 }]);
+  assert.deepEqual(readFileSync(join(dir, 'package', 'preview.png')), small);
+  assert.equal(json.warnings.length, 1); assert.match(json.warnings[0], /preview\.png.*1568.*5000001 bytes.*limit of 5000000$/); assert.ok(readFileSync(join(dir, 'package', 'README.md'), 'utf8').includes(json.warnings[0]));
+  small = png(LIMIT + 1);
+  const failed = await cli(['handoff', frame.id, join(dir, 'none'), ...target]);
+  assert.equal(failed.code, 1); assert.match(failed.err, /limit of 5000000/); assert.ok(!existsSync(join(dir, 'none')));
 });

@@ -42,7 +42,7 @@ A mutation returns `{id}`; `component.property` adds `propertyName`, `node.ungro
 
 `get` (`--depth` 0–5, default 2) and `selection` return compact nodes. `--fields` picks properties, defaults included, of that node alone without `--depth`; `--raw` adds defaults, `absoluteBoundingBox` and component property types.
 
-- **A missing property has the default listed below, or does not exist on that type**; `warnings` names an unreadable one; `vectorPaths` needs `--fields`. Position, size, `fills`, `characters`, `fontName` and `fontSize` are always shown.
+- **A missing property is its text style's, else the default below, or n/a**; `warnings` names unreadable ones; `vectorPaths` needs `--fields`. Always shown: position, size, `fills`, `characters`. `"CENTER"` on LINE, VECTOR: strokeAlign.
 - Paints: `"#RRGGBB"` or `"#RRGGBBAA"` is solid, an object without `type` solid with a variable (`var`) or a non-default setting. Paint defaults: `visible` true, `opacity` 1, `blendMode` NORMAL.
 - `padding` is one number, `[vertical, horizontal]` or `[top, right, bottom, left]`. A missing corner or side weight equals `cornerRadius` or `strokeWeight`.
 - `"MIXED"`: the parts differ and are listed; for text, `textSegments` lists what differs from the node.

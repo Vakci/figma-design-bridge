@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
-import { dirname, extname, resolve } from 'node:path';
+import { dirname, extname, isAbsolute, resolve } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -189,7 +189,13 @@ async function dispatch(action, args, { dir, port, log, stdin }) {
       return 0;
     }
     case 'handoff': {
-      const design = await read({ op: 'handoff', nodeId: first, maxNodes: options['max-nodes'] }), { data } = await read({ op: 'export', nodeId: first, format: 'PNG' });
+      const design = await read({ op: 'handoff', nodeId: first, maxNodes: options['max-nodes'] }), picture = { op: 'export', nodeId: first, format: 'PNG' };
+      let preview = await send(picture);
+      if (!preview.ok) {
+        if (!/bytes of images, over the limit/.test(preview.error)) throw new Error(preview.error);
+        design.warnings.push('preview.png is reduced to at most 1568 px on its longer side. At full size: ' + preview.error.split('. ')[0]);
+        preview = { data: await read({ ...picture, max: 1568 }) };
+      }
       const assets = options.assets && {};
       if (assets) for (const [hash, place] of imagesOf(design)) {
         const answer = place ? await send({ op: 'image.get', ...place }) : { error: 'only a stroke or a part of a text has it' };
@@ -198,7 +204,7 @@ async function dispatch(action, args, { dir, port, log, stdin }) {
         const bytes = Buffer.from(answer.data.data, 'base64');
         assets[`${hash}.${imageType(bytes) || 'bin'}`] = bytes;
       }
-      print(await writeHandoff(design, Buffer.from(data, 'base64'), second, assets));
+      print(await writeHandoff(design, Buffer.from(preview.data.data, 'base64'), second, assets));
       return 0;
     }
     default: {
@@ -209,11 +215,12 @@ async function dispatch(action, args, { dir, port, log, stdin }) {
   }
 }
 
+/** Gives back the path to print: a relative one as it came, which is shorter. */
 async function save(path, content) {
   const destination = resolve(path);
   await mkdir(dirname(destination), { recursive: true });
   await writeFile(destination, content);
-  return destination;
+  return isAbsolute(path) ? destination : path;
 }
 
 /** Resolves to the exit code. */

@@ -6,10 +6,11 @@ import { createFake, fromRaw, loadPlugin } from './fake-figma.mjs';
 
 const json = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
 const live = json('fixtures/starter-screen-raw.json'), handoff = json('fixtures/starter-handoff-0.2.0.json'), edge = json('fixtures/edge-nodes-raw.json');
+const STYLES = new Map(handoff.styles.filter(style => style.type === 'TEXT').map(style => [style.id, style]));
 const clone = value => JSON.parse(JSON.stringify(value)); // also moves values out of the vm realm
 const plugin = loadPlugin(createFake());
 const NODE_PROPS = clone(plugin.evaluate('[...NODE_PROPS]'));
-const compact = (raw, fields) => clone(plugin.evaluate('compact')(raw, fields));
+const compact = (raw, fields, styles) => clone(plugin.evaluate('compact')(raw, fields, styles));
 const all = node => [node, ...(node.children || []).flatMap(all)];
 const named = name => all(edge).find(node => node.name === name);
 const PADDINGS = ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft'];
@@ -18,8 +19,9 @@ const PARTS = { cornerRadius: ['topLeftRadius', 'topRightRadius', 'bottomLeftRad
 // --- the reader's side: a raw node from a compact one, with nothing but the defaults that skill/SKILL.md publishes ---
 const SHOWN = 'ALWAYS SHOWN', PUBLISHED = {};
 function publish() {
-  const list = readFileSync(new URL('../skill/SKILL.md', import.meta.url), 'utf8').match(/\nDefaults:\n\n((?:- .*\n)+)/)[1];
-  for (const [, value, types, keys] of list.replace(/on LINE/, '`"ALWAYS SHOWN"` on LINE').replace(/on COMPONENT_SET/, '`"ALWAYS SHOWN"` on COMPONENT_SET').matchAll(/`([^`]+)`(?: on ([A-Z_, ]+))?: ([\w, ]+)/g)) {
+  const skill = readFileSync(new URL('../skill/SKILL.md', import.meta.url), 'utf8');
+  const list = skill.match(/\n- \*\*A missing property.*\n/)[0] + skill.match(/\nDefaults:\n\n((?:- .*\n)+)/)[1];
+  for (const [, value, types, keys] of list.replace(/: on LINE/, ': `"ALWAYS SHOWN"` on LINE').replace(/on COMPONENT_SET/, '`"ALWAYS SHOWN"` on COMPONENT_SET').matchAll(/`([^`]+)`(?: on ([A-Z_, ]+))?: ([\w, ]+)/g)) {
     for (const key of keys.trim().split(', ').flatMap(name => name === 'padding' ? PADDINGS : name)) for (const type of types ? types.split(', ') : ['*']) (PUBLISHED[key] ||= {})[type] = JSON.parse(value);
   }
 }
@@ -69,6 +71,7 @@ function close(actual, expected, path, tolerance = 0.005) {
 function complete(raw, short) {
   const back = expand(short);
   for (const key of NODE_PROPS) {
+    if (key === 'strokesIncludedInLayout' && raw.layoutMode === 'NONE') { assert.ok(!(key in short), `${raw.name}.${key} means nothing without Auto Layout`); continue; }
     if (key in raw) close(back[key], raw[key], `${raw.name}.${key}`);
     else assert.ok(!(key in short), `${raw.name}.${key} was not in the raw snapshot`);
   }
@@ -191,6 +194,80 @@ test('effects and grids keep their native form, so they can be written back', ()
   assert.equal(compact(edge).layoutGrids[0].count, 12);
 });
 
+/** A document with one text on a style; `change` edits its captured form, which is how a node differs from its style without losing the link. */
+async function styledText(change = {}) {
+  const style = { id: 'S:body,', type: 'TEXT', name: 'Body', description: '', fontName: { family: 'Inter', style: 'Medium', variationSettings: { slnt: 0, wght: 500 } }, fontSize: 16, lineHeight: { unit: 'PERCENT', value: 129.99999523162842 }, letterSpacing: { unit: 'PERCENT', value: 2 }, paragraphSpacing: 8, paragraphIndent: 0, textCase: 'UPPER', textDecoration: 'NONE' };
+  const { id, type, name, description, ...font } = style, base = json('fixtures/fresh-nodes-raw.json').textWithCharacters;
+  const fake = fromRaw({ ...base, ...font, textStyleId: id, ...change }, { handoff: { root: base, components: [], styles: [style] } }), own = loadPlugin(fake);
+  const get = async command => clone((await own.run({ op: 'get', nodeId: base.id, ...command })).data);
+  return { fake, own, get, style, font, id: base.id };
+}
+const FONT_PROPS = clone(plugin.evaluate('FONT_PROPS')), fontOf = node => Object.fromEntries(FONT_PROPS.filter(key => key in node).map(key => [key, node[key]]));
+
+test('a text that follows its style leaves out the font properties; raw and fields still give them', async () => {
+  const { own, get, style, font, id } = await styledText(), short = await get();
+  assert.deepEqual(fontOf(short), {}); assert.equal(short.textStyleId, style.id); assert.equal(short.characters, 'Sample');
+  assert.deepEqual(fontOf(await get({ raw: true })), font);
+  assert.deepEqual(await get({ fields: ['fontSize', 'textCase'] }), { id, type: 'TEXT', name: short.name, fontSize: 16, textCase: 'UPPER' });
+  assert.deepEqual(clone((await own.run({ op: 'node.update', nodeId: id, props: { x: 0 }, return: 'node' })).data), short);
+});
+
+test('a text shows what differs from its style, also when that is a default', async () => {
+  assert.deepEqual(fontOf(await (await styledText({ fontSize: 20 })).get()), { fontSize: 20 });
+  assert.deepEqual(fontOf(await (await styledText({ textCase: 'ORIGINAL', letterSpacing: { unit: 'PERCENT', value: 0 } })).get()), { letterSpacing: { unit: 'PERCENT', value: 0 }, textCase: 'ORIGINAL' });
+});
+
+test('a text without a style, with several or with one that cannot be read shows its font properties as before', async () => {
+  const usual = { fontName: { family: 'Inter', style: 'Medium', variationSettings: { slnt: 0, wght: 500 } }, fontSize: 16, lineHeight: { unit: 'PERCENT', value: 130 }, letterSpacing: { unit: 'PERCENT', value: 2 }, paragraphSpacing: 8, textCase: 'UPPER' };
+  assert.deepEqual(fontOf(await (await styledText({ textStyleId: '' })).get()), usual);
+  assert.deepEqual(fontOf(await (await styledText({ textStyleId: 'S:gone,' })).get()), usual);
+  assert.deepEqual(fontOf(compact({ ...named('Mixed text'), textStyleId: 'MIXED' }, undefined, STYLES)), fontOf(compact(named('Mixed text'))));
+  const { fake, get } = await styledText();
+  Object.defineProperty(await fake.figma.getStyleByIdAsync('S:body,'), 'fontSize', { get() { throw new Error('broken'); } });
+  assert.deepEqual(fontOf(await get()), usual);
+});
+
+test('a style is looked up once per command, and a batch that changes it reads the new values', async () => {
+  const { fake: { figma }, own, id, style } = await styledText(), original = figma.getStyleByIdAsync; let looked = 0;
+  Object.defineProperty(figma, 'getStyleByIdAsync', { configurable: true, value: value => { looked++; return original(value); } });
+  const get = { op: 'get', nodeId: id }, page = { op: 'get', nodeId: figma.currentPage.id };
+  assert.equal((await own.run({ op: 'node.clone', nodeId: id })).ok, true); looked = 0;
+  const { data } = await own.run({ op: 'batch', commands: [page, get] });
+  assert.equal(data[0].children.length, 2); assert.ok(data[0].children.every(text => !('fontSize' in text))); assert.equal(looked, 1);
+  const { ok, error, data: [before, , after] } = await own.run({ op: 'batch', commands: [get, { op: 'style.upsert', kind: 'TEXT', id: style.id, props: { fontSize: 40 } }, get] });
+  assert.equal(ok, true, error); assert.ok(!('fontSize' in before)); assert.equal(after.fontSize, 16, 'the fake does not pass the change on to the text');
+});
+
+test('empty variationSettings are left out of fontName', () => {
+  const font = { family: 'Inter', style: 'Regular' }, text = json('fixtures/fresh-nodes-raw.json').text;
+  assert.deepEqual(compact({ ...text, fontName: { ...font, variationSettings: {} } }).fontName, font);
+  assert.deepEqual(compact(text).fontName, text.fontName, 'axes that are set stay');
+});
+
+test('strokesIncludedInLayout shows only on Auto Layout, and strokeAlign CENTER not on LINE and VECTOR', () => {
+  const { frame, component, instance, autoLayout, line, vector, rectangle } = json('fixtures/fresh-nodes-raw.json');
+  for (const node of [frame, component, instance]) for (const value of [true, false]) assert.ok(!('strokesIncludedInLayout' in compact({ ...node, strokesIncludedInLayout: value })), node.type);
+  assert.equal(compact({ ...autoLayout, strokesIncludedInLayout: false }).strokesIncludedInLayout, false);
+  assert.equal(compact(frame, ['strokesIncludedInLayout']).strokesIncludedInLayout, false);
+  for (const node of [line, vector]) { assert.ok(!('strokeAlign' in compact(node)), node.type); assert.equal(compact({ ...node, strokeAlign: 'INSIDE' }).strokeAlign, 'INSIDE'); }
+  assert.equal(compact({ ...rectangle, strokeAlign: 'CENTER' }).strokeAlign, 'CENTER');
+});
+
+test('the nodes captured live read back complete and without warnings', () => {
+  for (const raw of Object.values(json('fixtures/fresh-nodes-raw.json'))) { const short = compact(raw); complete(raw, short); assert.ok(!('warnings' in short), raw.type); }
+});
+
+test('raw with fields gives the named properties of the raw node', async () => {
+  const own = loadPlugin(fromRaw(live, { handoff })), get = async command => clone((await own.run({ op: 'get', nodeId: live.id, raw: true, ...command })).data), { id, type, name } = live;
+  assert.deepEqual(await get({ depth: 0, fields: ['fills', 'opacity'] }), { id, type, name, fills: live.fills, opacity: 1, childCount: live.childCount, truncated: true });
+  const whole = await get({ depth: 5, fields: ['padding', 'component'] }), button = all(whole).find(node => node.id === '1:34');
+  assert.deepEqual(PADDINGS.map(side => whole[side]), PADDINGS.map(side => live[side])); assert.equal(all(whole).length, all(live).length);
+  assert.deepEqual(button.mainComponent, { id: '1:15', name: 'Style=Primary' }); assert.ok(!('truncated' in whole) && !('fills' in button));
+  const { data: { id: box } } = await plugin.run({ op: 'node.create', kind: 'RECTANGLE' });
+  assert.equal((await plugin.run({ op: 'get', nodeId: box, raw: true, fields: ['cornerSmoothing'] })).data.cornerSmoothing, 0, 'one that raw leaves out at its default is there when it is named');
+  assert.match((await own.run({ op: 'get', nodeId: live.id, raw: true, fields: ['itemspacing'] })).error, /Unknown field/);
+});
+
 test('a node cut by depth keeps childCount and truncated; a complete one does not need them', () => {
   const cut = compact(named('Cut by depth'));
   assert.equal(cut.childCount, 3); assert.equal(cut.truncated, true);
@@ -242,12 +319,12 @@ test('fields returns exactly the named properties plus id, type and name, defaul
 test('get and selection return compact nodes; raw: true returns the 0.2.0 shape plus mainComponent', async () => {
   const fake = fromRaw(live, { handoff }), own = loadPlugin(fake);
   const raw = (await own.run({ op: 'get', nodeId: live.id, depth: 5, raw: true })).data;
-  assert.deepEqual((await own.run({ op: 'get', nodeId: live.id, depth: 5 })).data, compact(raw));
+  assert.deepEqual((await own.run({ op: 'get', nodeId: live.id, depth: 5 })).data, compact(raw, undefined, STYLES));
   for (const node of all(raw)) if (node.type === 'INSTANCE') { assert.ok(node.mainComponent.name); delete node.mainComponent; }
   assert.deepEqual(raw, live);
   fake.figma.currentPage.selection = [await fake.figma.getNodeByIdAsync('1:21')];
   const { data } = await own.run({ op: 'selection' });
-  assert.deepEqual(data, [compact(live.children[0])].map(node => ({ ...node, parentId: '1:20' })));
+  assert.deepEqual(data, [compact(live.children[0], undefined, STYLES)].map(node => ({ ...node, parentId: '1:20' })));
 });
 
 test('handoff keeps the 0.2.0 shape', async () => {

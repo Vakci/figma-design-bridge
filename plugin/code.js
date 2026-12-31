@@ -11,6 +11,7 @@ const STYLE_PROPS = {
 };
 const STYLE_LABELS = { PAINT: 'Paint', TEXT: 'Text', EFFECT: 'Effect', GRID: 'Grid' };
 const MAX_BYTES = 5000000; // Of one image, and of all `data` in one answer: as base64 it has to fit the 8 MiB body of a request.
+const MAX_ANSWER = 8000000; // Of everything one answer holds, in UTF-8. The rest of the 8 MiB is for the envelope, an error and its leftovers.
 const FACTORIES = { FRAME: 'createFrame', RECTANGLE: 'createRectangle', ELLIPSE: 'createEllipse', TEXT: 'createText', COMPONENT: 'createComponent', LINE: 'createLine', VECTOR: 'createVector', SECTION: 'createSection', POLYGON: 'createPolygon', STAR: 'createStar' };
 const READ_OPS = new Set(['context', 'document', 'selection', 'get', 'tree', 'find', 'colors', 'palette', 'styles', 'variables', 'fonts', 'export', 'image.get', 'handoff']);
 const ATOMIC_DEFAULT = false; // Whether a failed batch is taken back when the command does not say. A check in live Figma decides it.
@@ -31,7 +32,7 @@ NODE_PROPS.add('isExposedInstance');
 // A property without an entry is always shown too. skill/SKILL.md publishes this table; keep both the same.
 const DEFAULTS = {
   visible: true, locked: false, opacity: 1, rotation: 0, blendMode: 'PASS_THROUGH', isMask: false, maskType: 'ALPHA', constrainProportions: false, effects: [],
-  strokes: { '*': [], LINE: undefined, VECTOR: undefined }, strokeWeight: 1, strokeAlign: { '*': 'INSIDE', TEXT: 'OUTSIDE' }, strokeCap: 'NONE', strokeJoin: 'MITER',
+  strokes: { '*': [], LINE: undefined, VECTOR: undefined }, strokeWeight: 1, strokeAlign: { '*': 'INSIDE', TEXT: 'OUTSIDE', LINE: 'CENTER', VECTOR: 'CENTER' }, strokeCap: 'NONE', strokeJoin: 'MITER',
   dashPattern: { '*': [], COMPONENT_SET: undefined }, cornerRadius: { '*': 0, COMPONENT_SET: undefined }, clipsContent: { '*': true, COMPONENT: false, INSTANCE: false },
   fillStyleId: '', strokeStyleId: '', effectStyleId: '', gridStyleId: '', textStyleId: '', layoutGrids: [],
   constraints: { horizontal: 'MIN', vertical: 'MIN' }, minWidth: null, maxWidth: null, minHeight: null, maxHeight: null,
@@ -102,7 +103,7 @@ function id(value, context) {
   return context.refs[value.slice(1)];
 }
 function remember(ref, value, context) {
-  if (ref !== undefined) context.refs[ref] = value.id;
+  if (ref !== undefined) { context.refs[ref] = value.id; context.size += wireSize([ref, value.id]); }
   return value;
 }
 async function node(value, context) {
@@ -192,16 +193,32 @@ async function variableValue(value, type, context) {
   return type === 'COLOR' ? color(value) : value;
 }
 /** What a mutating operation returns: the id, or the compact node when the command says "return": "node". */
-async function answer(value, command) { return command.return === 'node' ? compact(await snapshot(value, 0, { remaining: 0 })) : { id: value.id }; }
-async function answers(values, command) {
+async function answer(value, command, context) { return command.return === 'node' ? styled(await snapshot(value, 0, { remaining: 0 }), context) : { id: value.id }; }
+async function answers(values, command, context) {
   const results = [];
-  for (const value of values) results.push(await answer(value, command));
+  for (const value of values) results.push(await answer(value, command, context));
   return results;
 }
 function color(value) {
   if (typeof value !== 'string') return value;
   assert(HEX.test(value), 'Use #RRGGBB or #RRGGBBAA');
   return { r: parseInt(value.slice(1, 3), 16) / 255, g: parseInt(value.slice(3, 5), 16) / 255, b: parseInt(value.slice(5, 7), 16) / 255, a: value.length === 9 ? parseInt(value.slice(7, 9), 16) / 255 : 1 };
+}
+/** Bytes of a value as JSON in UTF-8. The sandbox has no TextEncoder. */
+function wireSize(value) {
+  const text = JSON.stringify(value);
+  let size = text.length;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code > 0x7F) size += code < 0x800 || code >= 0xD800 && code < 0xE000 ? 1 : 2; // Half of a surrogate pair is 2 of its 4 bytes.
+  }
+  return size;
+}
+/** A result for the answer. Fails while the answer can still be delivered. */
+function counted(result, context) {
+  context.size += wireSize([result]);
+  assert(context.size <= MAX_ANSWER, 'The answer would carry ' + context.size + ' bytes, over the limit of ' + MAX_ANSWER + '. Read or export fewer nodes per command');
+  return result;
 }
 /** Bytes for the answer, as base64. Fails while the answer can still be delivered. */
 function encoded(bytes, context) {
@@ -328,6 +345,7 @@ function compactPaint(paint) {
 }
 function compactValue(key, value) {
   if ((key === 'fills' || key === 'strokes') && Array.isArray(value)) return value.map(compactPaint);
+  if (key === 'fontName' && value && same(value.variationSettings, {})) { const font = Object.assign({}, value); delete font.variationSettings; return font; }
   // Measures get two decimals. Everything nested deeper (matrices, effects, grids) keeps six and its native, writable form.
   return rounded(value, typeof value === 'number' || key === 'lineHeight' || key === 'letterSpacing' ? 100 : 1e6);
 }
@@ -342,11 +360,41 @@ function defaultOf(key, type) {
   const entry = DEFAULTS[key];
   return entry && typeof entry === 'object' && '*' in entry ? entry[type in entry ? type : '*'] : entry;
 }
-/** The short form of a raw snapshot. `fields` picks properties by name and then shows them even at their default. */
-function compact(raw, fields) {
+/** The text styles that the texts in a raw snapshot use, by ID, with their font properties now. One that cannot be read is left out. */
+async function textStylesIn(raw, context, found = new Map()) {
+  const { textStyleId } = raw;
+  if (textStyleId && textStyleId !== 'MIXED' && !found.has(textStyleId)) {
+    // Kept as the object and not as values, because a later operation of the batch can change the style.
+    if (!context.textStyles.has(textStyleId)) context.textStyles.set(textStyleId, await figma.getStyleByIdAsync(textStyleId).catch(() => null));
+    const style = context.textStyles.get(textStyleId), values = {};
+    try {
+      for (const key of style ? FONT_PROPS : []) if (style[key] !== undefined) values[key] = style[key];
+      found.set(textStyleId, values);
+    } catch (_) { /* Deleted: its texts then read as if they had no style. */ }
+  }
+  for (const child of raw.children || []) await textStylesIn(child, context, found);
+  return found;
+}
+/** compact() with the font properties left out that a text has from its style. */
+async function styled(raw, context) { return compact(raw, undefined, await textStylesIn(raw, context)); }
+/** The named properties of a raw snapshot, as they are. */
+function picked(raw, fields) {
+  const names = ['id', 'type', 'name', 'warnings'].concat(fields, raw.truncated ? ['childCount', 'truncated'] : [], fields.includes('padding') ? PADDINGS : [], fields.includes('component') ? 'mainComponent' : []), result = {};
+  for (const key of Object.keys(raw)) if (names.includes(key)) result[key] = raw[key];
+  if (raw.children && raw.children.length) result.children = raw.children.map(child => picked(child, fields));
+  return result;
+}
+/**
+ * The short form of a raw snapshot. `fields` picks properties by name and then shows them even at their default.
+ * `styles`: what textStylesIn() found. A text shows what differs from its style, also when that is a default.
+ */
+function compact(raw, fields, styles) {
   const result = { id: raw.id, type: raw.type, name: raw.name };
   const put = (key, value, informative) => { if (value !== undefined && (fields ? fields.includes(key) : informative)) result[key] = value; };
   const filled = value => !!value && Object.keys(value).length > 0;
+  const style = styles && styles.get(raw.textStyleId) || {};
+  const usual = key => key in style ? style[key] : key in WHOLE ? raw[WHOLE[key]] : defaultOf(key, raw.type);
+  const idle = key => key === 'strokesIncludedInLayout' && raw.layoutMode === 'NONE'; // Means nothing without Auto Layout.
   const folded = PADDINGS.every(side => side in raw); // One that could not be read keeps the others apart.
   put('parentId', raw.parentId, true);
   put('component', raw.mainComponent, true);
@@ -356,7 +404,7 @@ function compact(raw, fields) {
       const [top, right, bottom, left] = PADDINGS.map(side => compactValue(side, raw[side]));
       put('padding', top !== bottom || right !== left ? [top, right, bottom, left] : top !== right ? [top, right] : top, PADDINGS.some(side => raw[side] !== DEFAULTS[side]));
     }
-    put(key, compactValue(key, raw[key]), !(folded && PADDINGS.includes(key)) && !same(raw[key], key in WHOLE ? raw[WHOLE[key]] : defaultOf(key, raw.type)));
+    put(key, compactValue(key, raw[key]), !(folded && PADDINGS.includes(key)) && !idle(key) && !same(raw[key], usual(key)));
   }
   const bound = raw.boundVariables || {}, values = raw.componentProperties && {}, variables = {};
   for (const key of Object.keys(raw.componentProperties || {})) values[key] = raw.componentProperties[key].value;
@@ -380,7 +428,7 @@ function compact(raw, fields) {
   if (raw.truncated) { result.childCount = raw.childCount; result.truncated = true; }
   if (raw.warnings) result.warnings = raw.warnings;
   if (filled(raw.children)) result.children = raw.children.map(child => {
-    const part = compact(child, fields);
+    const part = compact(child, fields, styles);
     if (!fields) delete part.parentId;
     return part;
   });
@@ -939,7 +987,7 @@ async function combine(command, context, factory) {
   // Figma has already moved the sources; a later failure is covered by the command's Undo boundary.
   const result = made(await change(nodes, context, () => figma[factory](nodes, parent, command.index)), 'node', context);
   await properties(result, command.props, context);
-  return answer(remember(command.ref, result, context), command);
+  return answer(remember(command.ref, result, context), command, context);
 }
 /** Deletes a style, a variable or a collection, and names it. `more`: what goes with it. */
 async function erase(target, context, more) {
@@ -948,7 +996,7 @@ async function erase(target, context, more) {
   return { id: targetId, name };
 }
 async function operation(command, context) {
-  const brief = value => answer(value, command);
+  const brief = value => answer(value, command, context);
   switch (command.op) {
     case 'handoff': {
       const maxNodes = command.maxNodes === undefined ? 500 : command.maxNodes;
@@ -963,7 +1011,11 @@ async function operation(command, context) {
       const item = n => ({ id: n.id, type: n.type, name: n.name, x: round(n.x, 100), y: round(n.y, 100), width: round(n.width, 100), height: round(n.height, 100) });
       return { name: figma.root.name, page: short(page), pages: figma.root.children.map(short), selection: page.selection.map(item), nodes: page.children.slice(0, 200).map(item), truncated: page.children.length > 200 };
     }
-    case 'selection': return (await Promise.all(figma.currentPage.selection.map(n => snapshot(n, 2, { remaining: 200 })))).map(raw => compact(raw));
+    case 'selection': {
+      const nodes = [];
+      for (const raw of await Promise.all(figma.currentPage.selection.map(n => snapshot(n, 2, { remaining: 200 })))) nodes.push(await styled(raw, context));
+      return nodes;
+    }
     case 'get': {
       const depth = command.depth === undefined ? 2 : command.depth;
       assert(Number.isInteger(depth) && depth >= 0 && depth <= 5, 'depth must be 0–5');
@@ -973,7 +1025,8 @@ async function operation(command, context) {
         for (const field of fields) assert(FIELDS.has(field), 'Unknown field: ' + field);
       }
       const raw = await snapshot(await loadedNode(command.nodeId, context), depth, { remaining: 500, paths: !!fields && fields.includes('vectorPaths') });
-      return command.raw === true ? trimmed(raw) : compact(raw, fields);
+      if (command.raw === true) return fields ? picked(raw, fields) : trimmed(raw);
+      return fields ? compact(raw, fields) : styled(raw, context);
     }
     case 'tree': {
       const depth = command.depth === undefined ? 3 : command.depth, maxNodes = command.maxNodes === undefined ? 300 : command.maxNodes;
@@ -1210,7 +1263,7 @@ async function operation(command, context) {
       for (const nodeId of command.nodeIds) nodes.push(await node(nodeId, context));
       figma.currentPage.selection = nodes;
       if (nodes.length && command.zoom !== false) figma.viewport.scrollAndZoomIntoView(nodes);
-      return command.return === 'node' ? answers(nodes, command) : { ids: nodes.map(n => n.id) };
+      return command.return === 'node' ? answers(nodes, command, context) : { ids: nodes.map(n => n.id) };
     }
     case 'node.group': case 'node.flatten': return combine(command, context, COMBINE[command.op]);
     case 'node.boolean': return combine(command, context, COMBINE[command.operation]);
@@ -1219,7 +1272,7 @@ async function operation(command, context) {
       assert('children' in target && !['DOCUMENT', 'PAGE', 'COMPONENT', 'COMPONENT_SET', 'INSTANCE'].includes(target.type), 'Ungroup a GROUP, FRAME or BOOLEAN_OPERATION');
       const { id: groupId } = target, children = await change(target, context, () => figma.ungroup(target));
       if (context.before && context.before.get(groupId).made) for (const child of children) made(child, 'node', context); // Until now they went with it.
-      return command.return === 'node' ? answers(children, command) : { id: groupId, childIds: children.map(n => n.id) };
+      return command.return === 'node' ? answers(children, command, context) : { id: groupId, childIds: children.map(n => n.id) };
     }
     case 'text.range': {
       const target = await node(command.nodeId, context);
@@ -1458,7 +1511,7 @@ function validate(commands) {
   }
 }
 async function execute(command) {
-  const context = { refs: Object.create(null), bytes: 0 };
+  const context = { refs: Object.create(null), bytes: 0, size: 0, textStyles: new Map() };
   const results = [], commands = command && command.op === 'batch' ? command.commands : [command];
   try {
     validate(commands);
@@ -1472,7 +1525,7 @@ async function execute(command) {
   try {
     if (mutating) figma.commitUndo();
     if (atomic) context.mark = startMark();
-    for (; index < commands.length; index++) { if (atomic && index) renewMark(context.mark); results.push(await operation(commands[index], context)); }
+    for (; index < commands.length; index++) { if (atomic && index) renewMark(context.mark); results.push(counted(await operation(commands[index], context), context)); }
     return Object.assign({ ok: true, data: command.op === 'batch' ? results : results[0], refs: context.refs }, atomic && (takeMark(context.mark) !== context.mark.start || context.mark.broken) && { warnings: ['The document was changed by Undo while the batch ran. Inspect it before using these ids.'] });
   } catch (error) {
     const failure = { ok: false, error: error && error.message ? error.message : String(error), failedIndex: index };

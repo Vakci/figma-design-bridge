@@ -40,11 +40,11 @@ test('the answer to a starter batch that was taken back: at most 400 bytes', asy
   t.diagnostic(bytes(JSON.stringify(result)) + ' bytes'); within('answer', bytes(JSON.stringify(result)), 400);
 });
 
-test('get of the starter screen: at most 25% of 0.2.0 and 400 bytes per node', async t => {
+test('get of the starter screen: at most 20% of 0.2.0 and 305 bytes per node', async t => {
   const out = await printed(t, fromRaw(screen, { handoff }), 'get', screen.id), count = node => 1 + (node.children || []).reduce((sum, child) => sum + count(child), 0);
   const nodes = count(JSON.parse(out));
   assert.equal(nodes, 16);
-  within('get', bytes(out), 6262); within('get per node', bytes(out) / nodes, 400);
+  t.diagnostic(bytes(out) + ' bytes'); within('get', bytes(out), 4880); within('get per node', bytes(out) / nodes, 305);
 });
 
 test('tree of the starter screen: at most 120 bytes per node', async t => {
