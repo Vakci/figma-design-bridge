@@ -37,6 +37,7 @@
 - A property that Figma fails to read is named in the node's `warnings`.
 - `node.update` warns when new `characters` take the styles from the parts of a text, as Figma does without a word.
 - `palette` gives the faint shades that a JPEG leaves beside its shapes back to the flat colour.
+- `palette` builds colour harmonies: with `harmony`, on the command line `--harmony [rule]`, six colours for each of monochromatic, analogous, complementary, split-complementary, triad and square, on an artist's wheel where red faces green. The base is the largest colour of the picture or the one in `base`, `--base`, which needs no picture. The colours of a logo stay as they are, and new ones are as strong as they are. The skill helper `paletteCommands` turns the answer into a component that switches between the harmonies.
 - The agent skill lives in `skill/` and is at most 8 KB. `design-bridge install-skill --claude` or `--codex` links it into the agent's folder and replaces nothing.
 - When the bridge stops while a command runs, the CLI says that the outcome is unknown. A waiting panel gives the right reason from the first moment and no longer calls an earlier run in the same document another document.
 - English README, a short Serbian one, MIT licence, and tests on Windows, macOS and Linux with GitHub Actions.
@@ -57,7 +58,7 @@ Seen on 2026-12-31 with a free account in Figma desktop on Windows:
 - An unknown field is refused before anything changes; a set of variants stays in its section.
 - An agent that had only the skill built a pricing card with a component, an instance and the document's variables, changed two texts and checked previews in 25 commands: 4.5 KB sent, 11.6 KB received, 100 seconds.
 
-**Not seen in live Figma:** a drag held at the moment of a rollback with this plugin (with a test plugin it snapped back); the warning for new `characters` and the new wording of `TARGET_CHANGED` (the fake only); library styles; more than one variable mode; macOS and Linux, where only the tests run.
+**Not seen in live Figma:** `palette` with `harmony` and `base`, and the component that `paletteCommands` builds; a drag held at the moment of a rollback with this plugin (with a test plugin it snapped back); the warning for new `characters` and the new wording of `TARGET_CHANGED` (the fake only); library styles; more than one variable mode; macOS and Linux, where only the tests run.
 
 ### 0.3 measured on the test fake
 
@@ -74,6 +75,7 @@ What the CLI prints for the same document, line end included, on the fake that i
 | `colors` of the screen (6 colours) | | 671 | 728 |
 | `colors` of the screen for one colour, with all its nodes | | 207 | 228 |
 | `palette` of a picture with 6 colours | | 197 | 216 |
+| `palette --base`, all six harmonies | | 486 | 520 |
 | `export` of a 49,081-byte picture, on the wire | 171,400 | 65,543 | 68,913 |
 
 ## 0.2.0

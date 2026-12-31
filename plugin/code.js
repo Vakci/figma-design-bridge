@@ -70,6 +70,8 @@ const ONLY_ON = [
 const lacks = (kind, key) => CAPTURED.includes(kind) && ONLY_ON.some(([kinds, keys]) => keys.includes(key) && !kinds.includes(kind));
 const HOLDERS = ['FRAME', 'COMPONENT', 'SECTION']; // The kinds of new nodes that take children.
 const range = (min, max) => ({ min, max }), flag = [undefined, true, false];
+// The harmonies of palette: where their colours stand on the wheel, in degrees from the base. See harmonies().
+const HARMONIES = { monochromatic: [0], analogous: [0, 30, -30], complementary: [0, 180], 'split-complementary': [0, 150, 210], triad: [0, 120, 240], square: [0, 90, 180, 270] };
 // Every field of every operation; validate() refuses any other. Field → an ID ('id'; 'id?' may be missing), a nonempty 'text', an 'object', any 'value',
 // a list of at least that many IDs (a number), one of the listed values (an array), an optional whole number in a range, or a form with its own check.
 // '-': nothing to check here, or another field's form does it.
@@ -80,7 +82,7 @@ const OPERATIONS = {
   tree: { nodeId: 'id?', depth: range(0, 20), maxNodes: range(1, 2000) },
   find: { name: 'filter', type: 'text?', text: 'text?', component: 'main', in: 'id?', limit: range(1, 500) },
   get: { nodeId: 'id', depth: range(0, 5), fields: 'fields', raw: flag }, colors: { nodeId: 'id', maxNodes: range(1, 5000), hex: 'hex' },
-  palette: { nodeId: 'id?', data: 'image|nodeId', count: range(1, 16), points: 'points' },
+  palette: { harmony: [undefined, true, ...Object.keys(HARMONIES)], base: 'base', nodeId: 'id?', data: 'image|nodeId', count: range(1, 16), points: 'points' },
   export: { nodeId: 'id', format: [undefined, 'PNG', 'JPG', 'SVG', 'PDF'], scale: 'scale', max: 'max' },
   'image.get': { nodeId: 'id', index: range(0) }, handoff: { nodeId: 'id', maxNodes: range(1, 2000) },
   'node.create': Object.assign({ parentId: 'id?' }, SPEC),
@@ -661,6 +663,55 @@ function quantize(rgba, count) {
   for (const { list } of boxes) for (const item of list) picks.reduce((best, pick) => apart(pick.rgb, item.rgb) < apart(best.rgb, item.rgb) ? pick : best).weight += item.weight;
   return picks.filter(large).sort(order).map(({ key, weight }) => ({ hex: '#' + key.toString(16).padStart(6, '0').toUpperCase(), share: round(weight / total, 100) }));
 }
+// The artist's wheel as [angle, HSV hue]: red faces green and purple faces yellow, as designers learn it. On the wheel of light red faces cyan.
+const WHEEL = [[0, 0], [15, 8], [30, 17], [45, 26], [60, 34], [75, 41], [90, 48], [105, 54], [120, 60], [135, 81], [150, 103], [165, 123], [180, 138], [195, 155], [210, 171], [225, 187], [240, 204], [255, 219], [270, 234], [285, 251], [300, 267], [315, 282], [330, 298], [345, 329], [360, 360]];
+function onWheel(value, from, to) {
+  const end = WHEEL.findIndex((point, i) => i && value <= point[from]), a = WHEEL[end - 1], b = WHEEL[end];
+  return a[to] + (value - a[from]) / (b[from] - a[from]) * (b[to] - a[to]);
+}
+const toWheel = hue => onWheel(hue, 1, 0), toHue = angle => onWheel((angle % 360 + 360) % 360, 0, 1);
+const chroma = rgb => Math.max(...rgb) - Math.min(...rgb), hasColor = rgb => chroma(rgb) >= 32; // Below that it is a black, white or grey.
+const toRgb = value => { const { r, g, b } = color(value); return [r, g, b].map(part => Math.round(part * 255)); };
+/** [hue in degrees, saturation, value] of a colour as [r, g, b] of 0–255. */
+function toHsv(rgb) {
+  const [r, g, b] = rgb, max = Math.max(...rgb), span = chroma(rgb);
+  const hue = span && (max === r ? (g - b) / span : max === g ? (b - r) / span + 2 : (r - g) / span + 4);
+  return [(hue * 60 + 360) % 360, max && span / max, max / 255];
+}
+function hsvHex([h, s, v]) {
+  const [r, g, b] = [5, 3, 1].map(n => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); });
+  return hex({ r, g, b });
+}
+/**
+ * Six colours for each of the rules. `base` and the `others` of its logo, largest first, are [r, g, b] that have a colour, and are never changed.
+ * New colours take their strength from the liveliest of them, so a pastel logo gets a pastel palette, but are not as dark as a dark one: that is muddy.
+ */
+function harmonies(base, others, rules) {
+  const own = toHsv(base), start = toWheel(own[0]), result = { base: hsvHex(own) };
+  const [, strength, light] = toHsv(others.reduce((best, rgb) => chroma(rgb) > chroma(best) ? rgb : best, base));
+  for (const rule of rules) {
+    const places = HARMONIES[rule].map(offset => ({ angle: start + offset, hsv: offset ? undefined : own }));
+    for (const other of others.map(toHsv)) {
+      const away = ({ angle }) => Math.abs((angle - toWheel(other[0]) + 540) % 360 - 180);
+      const place = places.filter((item, i) => !i || !item.hsv).sort((a, b) => away(a) - away(b))[0]; // The base's as well: its shades would give two equal pale colours.
+      if (!place.hsv && away(place) <= 30) place.hsv = other;
+    }
+    result[rule] = six(places.map(({ angle, hsv }) => hsv || [toHue(angle), strength, Math.max(light, 0.6)])).map(hsvHex);
+  }
+  return result;
+}
+/** The strong colours of a rule with their pale and deep forms, all as HSV. */
+function six(strong) {
+  const tint = ([h, s, v], t) => [h, s + (0.1 - s) * t, v + (0.98 - v) * t], shade = ([h, s, v], t) => [h, s, v * (1 - t)], pale = item => tint(item, 1);
+  const second = item => item[2] >= 0.45 ? [item[0], Math.min(1, 1.1 * item[1]), 0.5 * item[2]] : tint(item, 0.5); // Half of a dark colour is black.
+  const [base] = strong, tints = steps => steps.map(t => tint(base, t)), shades = steps => steps.map(t => shade(base, t));
+  if (strong.length === 4) return strong.concat([pale(base), second(base)]);
+  if (strong.length === 3) return [].concat(...strong.map(item => [item, pale(item)]));
+  if (strong.length === 2) return [].concat(...strong.map(item => [item, second(item), pale(item)]));
+  if (base[2] >= 0.7) return [...tints([1, 0.55]), base, ...shades([0.22, 0.45, 0.68])];
+  if (base[2] >= 0.45) return [...tints([1, 0.66, 0.33]), base, ...shades([0.3, 0.6])];
+  return [...tints([1, 0.75, 0.5, 0.25]), base, ...shades([0.4])];
+}
 let decoding = null, decodings = 0; // The one picture that the panel is decoding: { id, finish }.
 /** { width, height, rgba, points } of an image as base64: a copy of at most 64 px for rgba, and the exact pixel at each point. The sandbox cannot decode an image, the panel can. */
 function decode(data, points) {
@@ -1104,15 +1155,22 @@ async function operation(command, context) {
       return colorsOf(await loadedNode(command.nodeId, context), maxNodes, command.hex && hex(color(command.hex))); // Written the way the answer writes it.
     }
     case 'palette': {
-      const { count = 6, points } = command;
+      const { count = 6, points, base, harmony = base !== undefined } = command, result = {};
       let { data } = command;
-      if (data === undefined) {
+      if (data !== undefined) imageBytes(data); // Refuses what is too large or not base64.
+      else if (command.nodeId !== undefined) {
         const target = await loadedNode(command.nodeId, context);
         assert('width' in target, 'palette needs a node with a size and a page has none; choose a frame');
         data = figma.base64Encode(await target.exportAsync({ format: 'PNG', constraint: fitting(target, 256) }));
-      } else imageBytes(data); // Refuses what is too large or not base64.
-      const picture = await decode(data, points);
-      return Object.assign({ colors: quantize(picture.rgba, count) }, points && { points: picture.points.map(([r, g, b, a]) => hex({ r: r / 255, g: g / 255, b: b / 255, a: a / 255 })) });
+      }
+      if (data !== undefined) {
+        const picture = await decode(data, points);
+        Object.assign(result, { colors: quantize(picture.rgba, count) }, points && { points: picture.points.map(([r, g, b, a]) => hex({ r: r / 255, g: g / 255, b: b / 255, a: a / 255 })) });
+      }
+      if (!harmony) return result;
+      const seen = (result.colors || []).map(item => toRgb(item.hex)).filter(hasColor), from = base === undefined ? seen[0] : toRgb(base);
+      if (!from) return Object.assign(result, { warnings: ['harmony: this picture has no colour to build on, only black, white or grey; give "base"'] });
+      return Object.assign(result, { harmony: harmonies(from, seen.filter(rgb => !same(rgb, from)), harmony === true ? Object.keys(HARMONIES) : [harmony]) });
     }
     case 'fonts': {
       assert(command.query !== undefined, 'fonts needs a query, a part of the family name: {"op":"fonts","query":"Inter"}');
@@ -1538,6 +1596,10 @@ function validate(commands) {
       value.forEach((item, i) => { if (!FIELDS.has(item)) refuse(field + '[' + i + ']', 'unknown property, ' + found(item) + close(item, FIELDS, '')); });
     },
     hex: (value, field) => check(value === undefined || typeof value === 'string' && HEX.test(value), field, value, '"#RRGGBB" or "#RRGGBBAA"'),
+    base: (value, field) => {
+      forms.hex(value, field);
+      check(value === undefined || hasColor(toRgb(value)), field, value, 'a colour to build on, not black, white or grey');
+    },
     points: (value, field) => {
       const percent = item => Number.isFinite(item) && item >= 0 && item <= 100;
       check(value === undefined || Array.isArray(value) && value.length > 0 && value.length <= 50 && value.every(point => Array.isArray(point) && point.length === 2 && point.every(percent)), field, value, '1–50 pairs [x, y], each in percent of the picture, 0–100');
@@ -1551,8 +1613,11 @@ function validate(commands) {
     text: (value, field) => check(typeof value === 'string' && value, field, value, 'a nonempty string'),
     object: (value, field) => check(isObject(value), field, value, 'an object'),
     image,
-    'image|nodeId': (value, field, { nodeId }) => {
+    'image|nodeId': (value, field, { nodeId, base, count, points }) => {
       if (nodeId !== undefined) check(value === undefined, field, value, 'to be left out when nodeId is given');
+      else if (value === undefined && base !== undefined) {
+        check(count === undefined, 'count', count, 'to be left out without a picture'); check(points === undefined, 'points', points, 'to be left out without a picture');
+      }
       else if (value === undefined) refuse('nodeId', 'missing; needs a node ID, or an image in "file" instead');
       else image(value, field);
     },

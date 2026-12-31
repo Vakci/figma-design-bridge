@@ -237,6 +237,100 @@ test('palette refuses what it cannot read, and the next one works', async () => 
   openPanel(fake); await read({ op: 'palette', data });
 });
 
+// --- harmony ---
+const RULES = ['monochromatic', 'analogous', 'complementary', 'split-complementary', 'triad', 'square'], harmonies = evaluate('harmonies');
+const rgb = code => [1, 3, 5].map(i => parseInt(code.slice(i, i + 2), 16));
+/** The sets for a base and the other colours of its logo, all as hex. */
+const sets = (base, ...others) => plain(harmonies(rgb(base), others.map(rgb), RULES));
+/** Hue in degrees, saturation and value of a hex colour. */
+function hsv(code) {
+  const [r, g, b] = rgb(code).map(value => value / 255), max = Math.max(r, g, b), span = max - Math.min(r, g, b);
+  const hue = span && (max === r ? (g - b) / span : max === g ? (b - r) / span + 2 : (r - g) / span + 4);
+  return { h: (hue * 60 + 360) % 360, s: max && span / max, v: max };
+}
+const near = (a, b, most, message) => assert.ok(Math.abs(a - b) <= most, `${message}: ${a} and ${b}`), hueIn = (codes, from, to) => codes.some(code => hsv(code).h >= from && hsv(code).h <= to);
+/** The strong colours of a set that stand at another place than the base, and the pale ones. */
+const STRONG = { analogous: [2, 4], complementary: [3], 'split-complementary': [2, 4], triad: [2, 4], square: [1, 2, 3] }, PALE = { monochromatic: [0], analogous: [1, 3, 5], complementary: [2, 5], 'split-complementary': [1, 3, 5], triad: [1, 3, 5], square: [4] };
+const at = (places, set) => Object.entries(places).flatMap(([rule, spots]) => spots.map(i => set[rule][i]));
+
+test('the wheel gives every whole hue back', () => {
+  const toWheel = evaluate('toWheel'), toHue = evaluate('toHue');
+  for (let hue = 0; hue < 360; hue++) near(toHue(toWheel(hue)), hue, 0.5, 'hue ' + hue);
+  assert.equal(toHue(180), 138, 'red faces green'); assert.equal(toHue(toWheel(267) + 180), 60, 'purple faces yellow');
+  assert.equal(toHue(-30), toHue(330)); assert.equal(toHue(390), toHue(30));
+});
+
+test('the sets of a red hold it as it is, and what faces it on the wheel', () => {
+  const { base, ...rules } = sets('#E94E4E');
+  assert.equal(base, '#E94E4E'); assert.deepEqual(Object.keys(rules), RULES);
+  for (const [rule, colors] of Object.entries(rules)) { assert.ok(colors.includes(base), rule); assert.equal(colors.length, 6, rule); assert.equal(new Set(colors).size, 6, rule); for (const code of colors) assert.match(code, /^#[0-9A-F]{6}$/); }
+  assert.ok(hueIn(rules.complementary, 120, 150)); assert.ok(hueIn(rules.triad, 55, 65)); assert.ok(hueIn(rules.triad, 195, 215));
+  for (const code of at(PALE, rules)) { const { s, v } = hsv(code); assert.ok(s <= 0.11 && v >= 0.97, code); }
+  assert.deepEqual(plain(harmonies(rgb('#E94E4E'), [], ['triad'])), { base, triad: rules.triad });
+});
+
+test('new colours are as strong as a pastel base', () => {
+  const rules = sets('#F4B98F'), { s, v } = hsv('#F4B98F');
+  for (const code of at(STRONG, rules)) { near(hsv(code).s, s, 1 / 255, code); near(hsv(code).v, v, 1 / 255, code); }
+});
+
+test('a dark base gives companions that are not muddy, and more tints than shades', () => {
+  const rules = sets('#17324D'), light = rules.monochromatic.map(code => hsv(code).v);
+  for (const code of at(STRONG, rules)) assert.ok(hsv(code).v >= 0.6, code);
+  assert.deepEqual(light, light.toSorted((a, b) => b - a), 'light to dark'); assert.equal(rules.monochromatic.indexOf('#17324D'), 4, 'one darker');
+  for (const set of [rules.complementary, rules.square]) assert.ok(set.some(code => hsv(code).v > 0.5 && hsv(code).v < 0.7), 'the second colour of a dark base is a tint');
+});
+
+test('a middle base stands fourth in its row, a bright one third', () => {
+  assert.equal(sets('#1E7A9E').monochromatic.indexOf('#1E7A9E'), 3); assert.equal(sets('#E94E4E').monochromatic.indexOf('#E94E4E'), 2);
+});
+
+test('another colour of the logo takes the place it is near, exactly, and gives its strength where it finds none', () => {
+  const navy = sets('#17324D', '#E4562E'), { s, v } = hsv('#E4562E');
+  for (const rule of ['triad', 'split-complementary']) assert.ok(navy[rule].includes('#E4562E'), rule);
+  for (const rule of ['monochromatic', 'analogous']) assert.ok(!navy[rule].includes('#E4562E'), rule);
+  for (const i of STRONG.analogous) { near(hsv(navy.analogous[i]).s, s, 1 / 255, 'S'); near(hsv(navy.analogous[i]).v, v, 1 / 255, 'V'); }
+  for (const rule of RULES) assert.ok(navy[rule].includes('#17324D'), rule);
+  const purple = sets('#AD83F4', '#ED9DC4');
+  assert.ok(purple.analogous.includes('#AD83F4') && purple.analogous.includes('#ED9DC4'));
+  const blues = sets('#2050C0', '#102860'); // Two shades of one hue.
+  assert.ok(!blues.analogous.includes('#102860'), 'nearest to the base, whose place is taken'); assert.equal(new Set(blues.analogous).size, 6);
+  const greens = sets('#E94E4E', '#2E9E50', '#3FBF6A');
+  assert.ok(greens.complementary.includes('#2E9E50') && !greens.complementary.includes('#3FBF6A'), 'the larger one takes the only place');
+});
+
+test('palette builds the sets from the largest colour of a picture that is one', async () => {
+  const { fake, read } = open(); openPanel(fake);
+  const NAVY = [23, 50, 77], ORANGE = [228, 86, 46], picture = (...parts) => base64(png(10, parts.flatMap(([count, color]) => fill(count, color)))), white = [255, 255, 255];
+  const data = picture([60, white], [30, NAVY], [10, ORANGE]), without = await read({ op: 'palette', data });
+  assert.deepEqual(Object.keys(without), ['colors']);
+  const all = await read({ op: 'palette', data, harmony: true });
+  assert.deepEqual(all, { ...without, harmony: sets(shown(NAVY), shown(ORANGE)) });
+  assert.deepEqual(await read({ op: 'palette', data, harmony: 'triad' }), { ...without, harmony: { base: shown(NAVY), triad: all.harmony.triad } });
+  assert.deepEqual(await read({ op: 'palette', base: '#f4b98f' }), { harmony: sets('#F4B98F') });
+  assert.deepEqual(await read({ op: 'palette', base: '#F4B98F80', harmony: 'square' }), { harmony: { base: '#F4B98F', square: sets('#F4B98F').square } });
+  assert.deepEqual(await read({ op: 'palette', data, base: '#F4B98F' }), { ...without, harmony: sets('#F4B98F', shown(NAVY), shown(ORANGE)) }, 'a given base leads, the picture gives the others');
+  assert.deepEqual((await read({ op: 'palette', data, base: shown(ORANGE) })).harmony, sets(shown(ORANGE), shown(NAVY)), 'the base is not one of the others');
+  for (const gray of [[160, 160, 160], [100, 110, 131]]) { // 31 apart is still a grey.
+    const { harmony, warnings, colors } = await read({ op: 'palette', data: picture([60, white], [25, [0, 0, 0]], [15, gray]), harmony: true });
+    assert.equal(harmony, undefined); assert.equal(colors.length, 3);
+    assert.deepEqual(warnings, ['harmony: this picture has no colour to build on, only black, white or grey; give "base"']);
+  }
+});
+
+test('palette refuses a harmony it cannot build before anything runs', async () => {
+  const { fake, refused } = open(), data = base64(png(1, [RED])), reads = openPanel(fake);
+  for (const [command, field, message] of [
+    [{ data, harmony: 'tetrad' }, 'harmony', /harmony: found "tetrad"; needs true, monochromatic, analogous, complementary, split-complementary, triad, square/], [{ data, harmony: false }, 'harmony', /needs true/],
+    [{ harmony: 'tetrad' }, 'harmony', /needs true/], [{ base: 'red' }, 'base', /#RRGGBB/], [{ data, base: 7 }, 'base', /#RRGGBB/], [{ base: '#808080' }, 'base', /not black, white or grey/],
+    [{ harmony: true }, 'nodeId', /missing/], [{ base: '#F4B98F', count: 3 }, 'count', /without a picture/], [{ base: '#F4B98F', points: [[1, 1]] }, 'points', /without a picture/]
+  ]) {
+    const result = await refused({ op: 'batch', commands: [{ op: 'node.create', kind: 'FRAME' }, { op: 'palette', ...command }] }, message);
+    assert.equal(result.field, field); assert.equal(result.failedIndex, 1); assert.equal(result.mayHaveChanges, false);
+  }
+  assert.deepEqual(reads, []);
+});
+
 // --- CLI ---
 async function openLive(t) {
   const own = open(), dir = mkdtempSync(join(tmpdir(), 'design-bridge-colors-')), cli = await openCli(t, own.run);
@@ -262,11 +356,26 @@ test('palette sends only pictures, points an SVG to colors, and checks its argum
   for (const [args, message] of [
     [[put('logo.svg', svg)], /logo\.svg is an SVG.*svg\.create.*colors.*nothing was sent/], [[put('fake.png', svg)], /is an SVG/],
     [[put('key.html', secret)], /key\.html is not a PNG, JPEG or GIF image; nothing was sent/], [[put('renamed.png', secret)], /not a PNG/], [[put('large.png', Buffer.concat([png(1, [RED]), Buffer.alloc(5000000)]))], /limit is 5000000/],
-    [['none.png'], /File not found/], [['1:x'], /File not found/], [['.'], /not a file/], [[], /Usage: design-bridge palette <id\|file>/],
+    [['none.png'], /File not found/], [['1:x'], /File not found/], [['.'], /not a file/], [[], /Usage: design-bridge palette \[id\|file\]/],
     ...['50', '50,', '1,2;', 'a,b', '1,2,3', '-1,2'].map(points => [['1:2', '--points=' + points], /--points takes x,y;x,y in percent\. Usage/]), [['1:2', '--count', 'six'], /--count takes a number/]
   ]) {
     const { code, out, err } = await cli(['palette', ...args, ...target]);
     assert.equal(code, 1, args.join(' ')); assert.equal(out, ''); assert.match(err, message, args.join(' ')); assert.match(err, /^[^\n]+\n$/); assert.ok(!err.includes(secret));
   }
+  assert.deepEqual(commands, []);
+});
+
+test('palette takes a harmony and a base from the command line', async t => {
+  const { cli, commands, put } = await openLive(t), logo = png(10, [...fill(60, CREAM), ...fill(40, RED)]), path = put('logo.png', logo), data = base64(logo);
+  for (const [args, command, keys] of [
+    [['--base', 'F4B98F'], { base: '#F4B98F' }, ['base', ...RULES]], [['--base', '#F4B98F', '--harmony'], { harmony: true, base: '#F4B98F' }, ['base', ...RULES]],
+    [[path, '--harmony', 'triad'], { data, harmony: 'triad' }, ['base', 'triad']], [[path, '--harmony=triad'], { data, harmony: 'triad' }, ['base', 'triad']],
+    [[path, '--harmony'], { data, harmony: true }, ['base', ...RULES]], [[path, '--harmony', '--count', '3'], { data, harmony: true, count: 3 }, ['base', ...RULES]]
+  ]) {
+    const { code, err, json } = await cli(['palette', ...target, ...args]);
+    assert.equal(code, 0, err); assert.deepEqual(Object.keys(json.harmony), keys); assert.deepEqual(commands.pop(), { op: 'palette', ...command });
+  }
+  assert.match((await cli(['palette', path, '--harmony', 'tetrad', ...target])).err, /tetrad.*split-complementary/); commands.pop();
+  for (const args of [['--harmony'], ['--harmony', path]]) assert.match((await cli(['palette', ...args, ...target])).err, /Missing <id\|file> or --base/);
   assert.deepEqual(commands, []);
 });

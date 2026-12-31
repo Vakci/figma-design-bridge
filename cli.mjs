@@ -25,7 +25,7 @@ const COMMANDS = {
   get: ['<id> [--depth n] [--fields a,b] [--raw]', 'properties, depth 2; --fields: only those, depth 0'],
   selection: ['', 'the selected nodes'],
   colors: ['<id> [--hex RRGGBB]', 'colors of a node, their uses; --hex: all nodes of one'],
-  palette: ['<id|file> [--count n] [--points x,y;x,y]', 'main colors; --points: exact colors at x%,y%'],
+  palette: ['[id|file] [--count n] [--points x,y;x,y] [--harmony [rule]] [--base RRGGBB]', 'main colors; --points: exact ones at x%,y%; --harmony: six-color sets'],
   styles: ['[name]', 'local styles'],
   variables: ['[name]', 'local variables'],
   fonts: ['<name>', 'font families'],
@@ -48,13 +48,14 @@ const NEEDS_TARGET = 'Run design-bridge status and pass its target with --target
 
 /** Positional arguments and options of a command. Throws for anything its usage does not name. */
 function parse(action, args) {
-  const usage = action === 'help' ? '' : COMMANDS[action][0], options = {}, places = usage.match(/<[^>]+>|\[[a-z]+\]/g) || [];
+  const usage = action === 'help' ? '' : COMMANDS[action][0], options = {}, places = usage.match(/<[^>]+>|(?<!--[a-z]+ )\[[a-z|]+\]/g) || [];
   const refuse = message => { throw new Error(`${message}. Usage: ${['design-bridge', action, usage].filter(Boolean).join(' ')}`); };
   for (const [, name, value] of usage.matchAll(/--([a-z-]+)( [^|\]]+)?(?=\]| \|)/g)) options[name] = { type: value ? 'string' : 'boolean' };
   if (action === 'find') options.name = { type: 'string' };
   if (!NOT_JSON.includes(action)) options.pretty = { type: 'boolean' };
   if (!NO_TARGET.includes(action)) options.target = { type: 'string' };
   if (args.at(-1) === '--wait') args = [...args, '60'];
+  if (options.harmony) args = args.map((arg, i) => arg === '--harmony' && (args[i + 1] || '-')[0] === '-' ? '--harmony=' : arg); // Its value may be missing.
   let parsed;
   try { parsed = parseArgs({ args, options, allowPositionals: true }); }
   catch (error) {
@@ -65,6 +66,8 @@ function parse(action, args) {
   if (options.target && !values.target) throw new Error(NEEDS_TARGET);
   if (positionals.length > places.length) refuse('Unexpected argument ' + JSON.stringify(positionals[places.length]));
   if (positionals.length < places.filter(place => place[0] === '<').length) refuse('Missing ' + places[positionals.length]);
+  if (action === 'palette' && !positionals.length && values.base === undefined) refuse('Missing <id|file> or --base');
+  if (values.harmony === '') values.harmony = true;
   for (const name of ['wait', 'depth', 'limit', 'scale', 'max', 'max-nodes', 'count']) {
     if (values[name] === undefined) continue;
     if (!/^\d+(\.\d+)?$/.test(values[name])) refuse(`--${name} takes a number`);
@@ -76,7 +79,7 @@ function parse(action, args) {
     if (!values.points.every(point => point.length === 2 && point.every(value => /^\d+(\.\d+)?$/.test(value)))) refuse('--points takes x,y;x,y in percent');
     values.points = values.points.map(point => point.map(Number));
   }
-  if (values.hex !== undefined) values.hex = '#' + values.hex.replace(/^#/, ''); // Without quotes a shell takes # as the start of a comment.
+  for (const name of ['hex', 'base']) if (values[name] !== undefined) values[name] = '#' + values[name].replace(/^#/, ''); // Without quotes a shell takes # as the start of a comment.
   if (action === 'find' && positionals.length && values.name !== undefined) refuse('Give one name');
   return { values, positionals };
 }
@@ -196,7 +199,7 @@ async function dispatch(action, args, { dir, port, home, log, report, stdin }) {
       return 0;
     }
     case 'palette': {
-      const command = { op: action, ...(NODE_ID.test(first) ? { nodeId: first } : { file: first }), ...options };
+      const command = { op: action, ...(first !== undefined && (NODE_ID.test(first) ? { nodeId: first } : { file: first })), ...options };
       print(await read(await inlineFiles(command, '.')));
       return 0;
     }

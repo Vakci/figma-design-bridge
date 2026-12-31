@@ -77,6 +77,12 @@ test('palette of a picture with six colours', async t => {
   within('palette', bytes(out), 216);
 });
 
+test('palette of a colour, all six harmonies', async t => {
+  const out = await printed(t, createFake(), 'palette', '--base', 'F4B98F');
+  assert.equal(Object.keys(JSON.parse(out).harmony).length, 7);
+  t.diagnostic(bytes(out) + ' bytes'); within('palette --base', bytes(out), 520);
+});
+
 test('an exported picture costs at most 1.4 bytes on the wire per byte, plus 200, and the CLI prints its path', async t => {
   const fake = createFake(), node = fake.figma.createFrame(), picture = randomBytes(49081); // The size of the picture that took 171,400 bytes in 0.2.0.
   Object.defineProperty(node, 'exportAsync', { value: async () => Uint8Array.from(picture) });

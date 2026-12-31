@@ -50,6 +50,41 @@ console.log(JSON.stringify({ op: 'batch', commands: [
 
 Exit code 1 with JSON on stdout is a batch that stopped: it holds `completed` and `refs`. Send it again only if it says `rolledBack: true`. Old task scripts hold stale IDs: reuse their geometry only after inspecting the target.
 
+## A palette
+
+`palette` with a base color gives six colors for each of six harmonies: monochromatic, analogous, complementary, split-complementary, triad, square. The base comes from:
+
+- a picture: `palette logo.png --harmony`. The largest color of the logo is the base, and its other colors keep their place unchanged. A black, white or grey logo gives none: `warnings` says so, then ask for a color or a description;
+- a color the user names: `palette --base 98D8C0`;
+- a description, "warm pastel for a dog hotel": choose a base yourself and tell the user which and why, so that they can say "warmer". New colors are as strong as the base, so a pastel base gives a pastel palette.
+
+`paletteCommands` turns the answer into a component that switches between the harmonies. Save all six, then print the batch:
+
+```sh
+design-bridge palette logo.png --harmony --target ab12cd > palette.json
+node palette.mjs > batch.json
+design-bridge run batch.json --target ab12cd
+```
+
+```js
+import { readFileSync } from 'node:fs';
+import { paletteCommands } from 'file:///<skill-dir>/scripts/commands.mjs';
+
+const { harmony } = JSON.parse(readFileSync('palette.json', 'utf8'));
+const home = '0:1'; // the page the user is on, from `document`
+console.log(JSON.stringify({ op: 'batch', atomic: true, commands: [
+  { op: 'page.create', name: 'Palettes', ref: 'palettes' },
+  ...paletteCommands(harmony, { name: 'Dog hotel', rule: 'triad', set: { parentId: '$palettes' }, instance: { parentId: home, x: 1200, y: 0 } }),
+  { op: 'page.set', nodeId: home }
+] }));
+```
+
+- Windows PowerShell 5 writes `>` as UTF-16, which neither reads: there use `| Out-File -Encoding ascii palette.json`.
+- The component set belongs on a page of its own and only the instance where the user works. If `document` lists a page "Palettes", give its ID as `set.parentId`, with an `x` or `y` that is free there, and leave out `page.create` and `page.set`.
+- `page.create` opens the new page, so the batch ends with `page.set` to the user's.
+- Tell the user to select the instance and change `Harmony` in Figma's right panel. That recolors only the palette, not the design.
+- Once the user has chosen, put those six colors into variables with `variable.upsert` and bind the fills of the design to them.
+
 ## Partial text styling
 
 New `characters` give the whole text the style of its first character (the answer warns), and offsets come from the current `characters`. Change the copy first, then send the ranges:

@@ -172,9 +172,10 @@ test('status names a pending command and, once its plugin is gone, what to ask t
   assert.match(stuck.json.note, /person at the computer.*open Design Bridge in Figma and click 'Use this document'.*unknown.*before repeating/);
 });
 
+// 1480 bytes until palette took --harmony and --base, which are 35 of the 60 more.
 test('help names every command, and only those', async t => {
   const { cli } = await echo(t), { out, code } = await cli(['help']);
-  assert.equal(code, 0); assert.ok(Buffer.byteLength(out) <= 1480, Buffer.byteLength(out) + ' bytes');
+  assert.equal(code, 0); assert.ok(Buffer.byteLength(out) <= 1540, Buffer.byteLength(out) + ' bytes');
   assert.deepEqual(out.match(/^(?!design-bridge )[a-z-]+(?=[ :])/gm).sort(), ['colors', 'document', 'export', 'find', 'fonts', 'get', 'handoff', 'image', 'install-skill', 'palette', 'preview', 'result', 'rotate', 'run', 'selection', 'start', 'status', 'styles', 'tree', 'variables']);
 });
 
