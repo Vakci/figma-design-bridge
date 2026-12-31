@@ -49,19 +49,81 @@ test('every factory creates a node that is findable by id', async () => {
   assert.equal(fake.figma.currentPage.findAll(n => n.type === 'TEXT').length, 1);
 });
 
-test('triggerUndo restores the document to the last commitUndo', () => {
-  const { figma } = createFake();
-  const earlier = figma.createFrame();
-  earlier.name = 'Before';
-  figma.commitUndo();
-  const later = figma.createRectangle(), style = figma.createPaintStyle();
-  earlier.appendChild(later); earlier.name = 'After';
-  figma.triggerUndo();
-  assert.equal(later.removed, true); assert.equal(style.removed, true);
-  assert.throws(() => later.name, /does not exist/);
-  assert.equal(earlier.removed, false); assert.equal(earlier.name, 'Before');
-  assert.deepEqual(earlier.children, []);
-  assert.deepEqual(figma.currentPage.children.map(n => n.id), [earlier.id]);
+// --- undo: the seven facts recorded in live Figma ---
+/** A person's rectangle `mine`, whose last step moved it from x = 0 to x = 1. */
+function drawn() {
+  const fake = createFake(), { figma } = fake; let mine;
+  fake.person(() => { mine = figma.createRectangle(); });
+  fake.person(() => { mine.x = 1; });
+  return { fake, figma, mine, count: () => figma.currentPage.children.length };
+}
+const undo = figma => { figma.commitUndo(); figma.triggerUndo(); };
+
+test('undo 1: a commit with nothing pending adds no step', () => {
+  const { fake, figma, mine } = drawn();
+  for (let i = 0; i < 4; i++) { figma.createFrame(); undo(figma); figma.commitUndo(); }
+  fake.personUndo();
+  assert.equal(mine.x, 0);
+});
+
+test('undo 2: one Ctrl+Z after a committed batch removes the batch and nothing else', () => {
+  const { fake, figma, mine, count } = drawn();
+  figma.commitUndo(); figma.createFrame(); figma.createFrame(); figma.commitUndo();
+  fake.personUndo();
+  assert.equal(count(), 1); assert.equal(mine.x, 1);
+});
+
+test('undo 3: undo with uncommitted changes takes the last committed step as well', () => {
+  const { figma, mine, count } = drawn();
+  figma.createFrame(); figma.triggerUndo();
+  assert.equal(count(), 1); assert.equal(mine.x, 0);
+});
+
+test('undo 4: a commit and then undo take back exactly what followed the last commit, at once', () => {
+  const { figma, mine, count } = drawn();
+  figma.createFrame(); undo(figma);
+  assert.equal(count(), 1); assert.equal(mine.x, 1);
+});
+
+for (const merged of [false, true]) test(`undo 5: a step of the person ends the step of the plugin (${merged ? 'merged' : 'separate'})`, () => {
+  const { fake, figma, mine } = drawn(), earlier = figma.createFrame();
+  fake.person(() => { mine.x = 77; }, { merged });
+  const later = figma.createFrame(); undo(figma);
+  assert.equal(mine.x, 77); assert.equal(earlier.removed, false); assert.equal(later.removed, true);
+  fake.personUndo();
+  assert.equal(mine.x, 1); assert.equal(earlier.removed, merged, 'whether it is one step with theirs is not known');
+});
+
+test('undo 6: everything is back with the same ids, and what was created is gone', async () => {
+  const { fake, figma, mine } = drawn(), home = figma.currentPage; let card, inner, doomed;
+  fake.person(() => { card = figma.createFrame(); inner = figma.createRectangle(); doomed = figma.createRectangle(); });
+  const before = fake.document();
+  card.appendChild(inner); card.name = 'After'; doomed.remove(); figma.group([mine], home); figma.createComponentFromNode(card); card.clone();
+  const style = figma.createPaintStyle(), collection = figma.variables.createVariableCollection('Tokens'), page = figma.createPage();
+  await figma.setCurrentPageAsync(page);
+  undo(figma);
+  assert.deepEqual(fake.document(), before); assert.equal(doomed.removed, false);
+  assert.equal(style.removed, true); assert.equal(await figma.variables.getVariableCollectionByIdAsync(collection.id), null);
+  assert.throws(() => style.name, /does not exist/); assert.equal(figma.currentPage, home, 'the open page returns');
+});
+
+test('undo 7: Redo after a rollback brings the undone step of the person first, then the batch', () => {
+  const { fake, figma, mine, count } = drawn();
+  figma.createFrame(); undo(figma);
+  fake.personUndo(); assert.equal(mine.x, 0);
+  fake.personRedo(); assert.equal(mine.x, 1); assert.equal(count(), 1);
+  fake.personRedo(); assert.equal(count(), 2);
+  fake.personRedo(); assert.equal(count(), 2, 'nothing more to redo');
+  fake.personUndo(); fake.person(() => { mine.x = 5; }); fake.personRedo();
+  assert.equal(count(), 1, 'a new step ends Redo');
+});
+
+test('a name ends the automatic name of a text, and a filling child fixes a hugging parent', () => {
+  const { fake, figma } = drawn(), text = figma.createText(), card = figma.createFrame(), child = figma.createRectangle(), automatic = () => fake.document().get(text.id).autoRename;
+  assert.equal(automatic(), true); text.name = text.name; assert.equal(automatic(), false);
+  card.layoutMode = 'VERTICAL'; card.counterAxisSizingMode = 'AUTO'; card.appendChild(child);
+  child.layoutSizingVertical = 'FILL'; assert.deepEqual([card.primaryAxisSizingMode, card.counterAxisSizingMode], ['FIXED', 'AUTO']);
+  child.layoutSizingHorizontal = 'FILL'; assert.equal(card.counterAxisSizingMode, 'FIXED');
 });
 
 test('fromRaw rebuilds the starter screen from its raw snapshot', async () => {

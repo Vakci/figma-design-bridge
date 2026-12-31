@@ -17,9 +17,7 @@ const ATOMIC_DEFAULT = false; // Whether a failed batch is taken back when the c
 // What an atomic batch reads before it starts, to compare after an undo.
 const RECORD_LIMIT = 2000; // Nodes; an object with more below it than that is reported as unchecked.
 const LEAVES_NODES = new Set(['node.clone', 'component.instance', 'selection.set', 'page.set']); // Mutating, but the nodes they name stay as they are.
-const FROM_NOTHING = ['node.create', 'image.create', 'svg.create'];
 const NOT_BELOW = new Set('name visible locked opacity blendMode fills strokes effects fillStyleId strokeStyleId effectStyleId'.split(' ')); // Props that change nothing below the node.
-const SIZING = ['layoutSizingHorizontal', 'layoutSizingVertical', 'layoutGrow', 'layoutAlign']; // On a child, these can change how its parent is sized.
 const HELD_BY_CHILDREN = ['GROUP', 'BOOLEAN_OPERATION', 'COMPONENT_SET']; // Follow their children, and go with the last one.
 NODE_PROPS.add('componentPropertyReferences');
 NODE_PROPS.add('isExposedInstance');
@@ -102,6 +100,12 @@ async function loadedNode(value, context) {
   while (page && page.type !== 'PAGE') page = page.parent;
   if (page) await page.loadAsync();
   return result;
+}
+/** Fails for an index past the last child. The start mark is no child of the document's: it goes to the end, out of the way of the index. */
+function checkIndex(index, parent, { mark }) {
+  const marked = !!mark && !mark.removed && mark.parent.id === parent.id;
+  if (marked) parent.appendChild(mark);
+  assert(Number.isInteger(index) && index >= 0 && index <= parent.children.length - (marked ? 1 : 0), 'Invalid child index');
 }
 async function parentNode(value, context) {
   const parent = await loadedNode(value, context);
@@ -409,17 +413,16 @@ async function record(commands) {
   };
   const load = value => typeof value === 'string' && value[0] !== '$' ? loadedNode(value, { refs: {} }) : null;
   for (const command of commands.filter(c => !READ_OPS.has(c.op))) {
-    const { op, parentId } = command, props = Object(command.props), sizes = SIZING.some(key => key in props);
+    const { op, parentId } = command;
     try {
-      const parent = (sizes || !FROM_NOTHING.includes(op)) && await load(parentId);
+      const parent = await load(parentId); // A child can change how its parent is sized, also by a later operation that names only its $ref.
       if (parent) add(parent, 'node');
-      const deep = op !== 'node.update' || !!parentId || Object.keys(props).some(key => !NOT_BELOW.has(key));
+      const deep = op !== 'node.update' || !!parentId || Object.keys(Object(command.props)).some(key => !NOT_BELOW.has(key));
       for (const nodeId of LEAVES_NODES.has(op) ? [] : [].concat(command.nodeIds || command.componentIds || command.nodeId || [])) {
         const target = await load(nodeId);
         if (!target) continue;
         add(target, 'node', deep);
-        if (sizes && target.parent) add(target.parent, 'node');
-        for (let up = target.parent; up && HELD_BY_CHILDREN.includes(up.type); up = up.parent) add(up, 'node');
+        for (let up = target.parent, held = true; up && held; up = up.parent) { add(up, 'node'); held = HELD_BY_CHILDREN.includes(up.type); }
       }
     } catch (_) { /* The operation will fail on it too, or change() finds an object that nothing is known about. */ }
   }
@@ -454,23 +457,10 @@ function made(value, kind, context) {
   if (context.before && !context.before.has(value.id)) context.before.set(value.id, { kind, made: true });
   return value;
 }
-/**
- * Runs one write, and for an atomic batch notes whether it changed an object that was there before: Figma accepts writes that change nothing.
- * It looks right before and after, so that what the person does meanwhile is not taken for a change of the batch.
- */
+/** Runs one write. In an atomic batch, an object that it changes and nothing is known about is noted, so that it ends up as unchecked. */
 async function change(targets, context, write) {
-  const { before } = context;
-  if (!before) return write();
-  let watched;
-  for (const target of [].concat(targets)) {
-    if (!before.has(target.id)) before.set(target.id, {});
-    if (!before.get(target.id).made) watched = watched || target;
-  }
-  if (!watched || context.wrote) return write();
-  const look = () => { try { return digest(OBJECTS[before.get(watched.id).kind].own(watched)); } catch (_) { return null; } }; // null: it is gone
-  const earlier = look();
-  try { return await write(); }
-  finally { if (look() !== earlier) context.wrote = true; }
+  if (context.before) for (const target of [].concat(targets)) if (!context.before.has(target.id)) context.before.set(target.id, {});
+  return write();
 }
 /** What is not as it was before the batch, as { id, kind }. A made node inside another made one is left out. */
 async function differences({ before }) {
@@ -486,22 +476,43 @@ async function differences({ before }) {
   }
   return result;
 }
-/** Takes a failed batch back with Figma's undo and gives what is still different. Never throws, so that the error of the batch is what gets reported. */
+// Undo takes the newest step, whoever made it, and what a person does while a batch runs ends the step the batch is in.
+// So an atomic batch leaves marks: one from its start, which goes only if undo took the batch whole, and one right before the undo, which makes the newest step the plugin's.
+function makeMark() {
+  const mark = figma.createRectangle();
+  mark.name = 'Design Bridge · undo mark';
+  mark.resize(1, 1);
+  mark.visible = false;
+  mark.locked = true;
+  return mark;
+}
+/** Whether a mark is gone. One that is still there is removed by hand. */
+function markGone(mark) {
+  if (mark.removed) return true;
+  mark.remove();
+  return false;
+}
+/**
+ * Takes a failed batch back with Figma's undo: { leftovers, split }, and context.undone when the document is as before.
+ * split: a step of the person divided the batch, so undo took only its last part. Never throws, so that the error of the batch is what gets reported.
+ */
 async function rollback(context) {
-  let left = await differences(context), undone = false;
-  // With nothing of the batch to take back, undo would take back the last thing the person did.
-  if (left.some(({ kind }) => kind === 'created' || context.wrote && kind !== 'unchecked')) {
-    try { figma.triggerUndo(); undone = true; } catch (_) { /* The comparison tells. */ }
-    left = await differences(context);
-  }
+  let undone = false, whole = false;
+  try {
+    const end = makeMark();
+    // No await between these. Seen in live Figma: undo with changes still uncommitted also takes back the step before them.
+    try { figma.commitUndo(); figma.triggerUndo(); } finally { undone = markGone(end); }
+  } catch (_) { /* The start mark and the comparison tell. */ }
+  try { whole = markGone(context.mark); } catch (_) { /* It counts as still there. */ }
+  const leftovers = await differences(context);
+  context.undone = undone && whole && !leftovers.length;
   // New nodes land on the open page, so a batch that is sent again has to start from the same one, unless the person has moved on.
-  if (!left.length && context.opened) {
+  if (context.undone && context.opened) {
     const { from, to } = context.opened;
     try { if (figma.currentPage.id === to || !await OBJECTS.node.find(to)) await figma.setCurrentPageAsync(await OBJECTS.node.find(from)); }
-    catch (_) { left.push({ id: from, kind: 'unchecked' }); }
+    catch (_) { leftovers.push({ id: from, kind: 'unchecked' }); context.undone = false; }
   }
-  context.undone = undone && !left.length;
-  return left;
+  return { leftovers, split: undone && !whole };
 }
 function openPage(page, context) {
   context.opened = { from: context.opened ? context.opened.from : figma.currentPage.id, to: page.id };
@@ -676,7 +687,7 @@ async function combine(command, context, factory) {
   }
   assert(new Set(nodes.map(n => n.id)).size === nodes.length, 'Duplicate nodes');
   const parent = command.parentId ? await parentNode(command.parentId, context) : nodes[0].parent;
-  if (command.index !== undefined) assert(Number.isInteger(command.index) && command.index >= 0 && command.index <= parent.children.length, 'Invalid child index');
+  if (command.index !== undefined) checkIndex(command.index, parent, context);
   // Figma has already moved the sources; a later failure is covered by the command's Undo boundary.
   const result = made(await change(nodes, context, () => figma[factory](nodes, parent, command.index)), 'node', context);
   await properties(result, command.props, context);
@@ -751,7 +762,7 @@ async function operation(command, context) {
       assert(target.type !== 'DOCUMENT' && target.type !== 'PAGE', 'Use page commands for pages');
       if (command.parentId) {
         const parent = await parentNode(command.parentId, context);
-        if (command.index !== undefined) assert(Number.isInteger(command.index) && command.index >= 0 && command.index <= parent.children.length, 'Invalid child index');
+        if (command.index !== undefined) checkIndex(command.index, parent, context);
         await change(target, context, () => command.index === undefined ? parent.appendChild(target) : parent.insertChild(command.index, target));
       } else assert(command.index === undefined, 'index requires parentId');
       await properties(target, command.props, context);
@@ -1109,14 +1120,17 @@ async function execute(command) {
   if (atomic) context.before = await record(commands);
   try {
     if (mutating) figma.commitUndo();
+    if (atomic) context.mark = makeMark();
     for (; index < commands.length; index++) results.push(await operation(commands[index], context));
+    if (atomic) markGone(context.mark);
     return { ok: true, data: command.op === 'batch' ? results : results[0], refs: context.refs };
   } catch (error) {
     const failure = { ok: false, error: error && error.message ? error.message : String(error), failedIndex: index };
-    if (atomic) {
-      const leftovers = await rollback(context);
+    if (context.mark) {
+      const { leftovers, split } = await rollback(context);
       // After a rollback the IDs of what the batch made lead nowhere, so none are given.
-      return Object.assign(failure, leftovers.length ? { completed: results, refs: context.refs, rolledBack: false, leftovers, mayHaveChanges: true } : { completed: [], refs: {}, rolledBack: true, mayHaveChanges: false });
+      if (context.undone) return Object.assign(failure, { completed: [], refs: {}, rolledBack: true, mayHaveChanges: false });
+      return Object.assign(failure, { completed: results, refs: context.refs, rolledBack: false, leftovers, mayHaveChanges: true }, split && { recovery: 'The document was edited while the batch ran, so only part of it was taken back. Inspect before retrying.' });
     }
     return Object.assign(failure, { completed: results, refs: context.refs, mayHaveChanges: mutating, recovery: mutating ? 'Batch stopped. Inspect the document before retrying. Figma Undo can revert the command.' : undefined });
   } finally { if (mutating && !context.undone) figma.commitUndo(); }

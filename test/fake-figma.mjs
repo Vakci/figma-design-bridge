@@ -110,7 +110,7 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
   const mixed = Symbol('figma.mixed');
   const messages = [], answers = new Map(), handlers = new Map(), handles = new Map();
   const loadedFonts = new Set(), loadedPages = new Set(['0:1']), images = new Map(), storage = new Map();
-  let items = new Map(), history = [], current = '0:1', sequence = 0, shown = false;
+  let items = new Map(), history = [], redo = [], current = '0:1', sequence = 0, shown = false;
 
   // --- document store: plain states by id; handles are proxies that look the state up on every access ---
   const nextId = (prefix = '1:', suffix = '') => { let id; do id = prefix + ++sequence + suffix; while (items.has(id)); return id; };
@@ -120,6 +120,7 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
     const state = { id, kind: name, parent: null, props: { ...copy(KINDS[name].props), ...copy(props) }, ...extra };
     if (KINDS[name].members.has('children')) state.children = [];
     if (name === 'PAGE') state.selection = [];
+    if (name === 'TEXT') state.autoRename = true; // Not read by the plugin, so not a prop: a change that no read shows.
     items.set(id, state);
     return state;
   }
@@ -312,6 +313,11 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
     permit(state, key, value);
     if (key === 'characters' && state.segments) { for (const range of RANGE) props[range] = state.segments[0][range]; delete state.segments; }
     if ((key === 'x' || key === 'y') && isGroup(state)) shift(state, key === 'x' ? value - props.x : 0, key === 'y' ? value - props.y : 0);
+    if (state.kind === 'TEXT' && key === 'name') state.autoRename = false; // Also for the name it already has.
+    if (key.startsWith('layoutSizing') && value === 'FILL') { // From memory: a parent cannot hug a child that fills it.
+      const parent = live(state.parent), primary = (parent.props.layoutMode === 'VERTICAL') === (key === 'layoutSizingVertical');
+      parent.props[primary ? 'primaryAxisSizingMode' : 'counterAxisSizingMode'] = 'FIXED';
+    }
     props[key] = value;
     const touched = [key, ...(LINKED[key] || [])].filter(name => name in props);
     for (const name of touched) { props[name] = value; if (props.boundVariables) delete props.boundVariables[name]; }
@@ -586,15 +592,9 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
       if (!['selectionchange', 'currentpagechange'].includes(event)) fail('fake-figma: event is not modelled: ' + event);
       handlers.set(event, [...(handlers.get(event) || []), handler]);
     },
-    commitUndo() { if (pending()) history.push(copyItems(items)); },
-    // The typings say only "Reverts to the last `commitUndo()` state"; the other modes are what a live Figma might do instead.
-    triggerUndo() {
-      if (undo === 'nothing') return;
-      if (undo === 'partial') return dropCreated(history.at(-1));
-      if (undo === 'previous' && !pending() && history.length > 1) history.pop();
-      items = copyItems(history.at(-1));
-      if (!items.has(current)) current = live('0:0').children[0];
-    },
+    commitUndo,
+    // A plugin's undo is the person's undo, unless a test asks for one that fails.
+    triggerUndo() { if (undo === 'partial') undoStep(dropCreated); else if (undo !== 'nothing') undoStep(); },
     async getNodeByIdAsync(id) { return items.has(id) && KINDS[live(id).kind].family === 'node' ? handle(id) : null; },
     async getStyleByIdAsync(id) { return items.has(id) && KINDS[live(id).kind].family === 'style' ? handle(id) : null; },
     async setCurrentPageAsync(page) { current = stateOf(page, 'PAGE').id; loadedPages.add(current); emit('currentpagechange'); },
@@ -683,6 +683,11 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
   /** The document as data: without the selection, which is view state, and the cached boxes. Key order says nothing, so compare with deepEqual. */
   const content = source => new Map([...source].map(([id, { box: _box, selection: _selection, ...state }]) => [id, copy(state)]));
   const pending = () => !isDeepStrictEqual(content(items), content(history.at(-1)));
+  // Undo as recorded in live Figma, which is not what the typings say ("Reverts to the last `commitUndo()` state"). `history` holds
+  // the document after every step, the first being the one it opened with. Undo drops the newest step, and whatever is pending with it.
+  function commitUndo() { if (pending()) { history.push(copyItems(items)); redo = []; } }
+  function show(state) { items = copyItems(state); if (!items.has(current)) current = live('0:0').children[0]; }
+  function undoStep(restore = show) { if (history.length > 1) redo.push(history.pop()); restore(history.at(-1)); }
   /** Undo that removes what is new and leaves the rest as it is now; older nodes inside a new one move up to where it was. */
   function dropCreated(last) {
     const old = state => last.has(state.id);
@@ -705,6 +710,7 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
   function plant(raw, parent, mains) {
     if (!KINDS[raw.type] || ['DOCUMENT', 'PAGE'].includes(raw.type)) fail('fromRaw: cannot rebuild type ' + raw.type);
     const state = add(raw.type, {}, raw.id);
+    if (raw.type === 'TEXT') state.autoRename = raw.name === raw.characters;
     state.props = { resolvedVariableModes: {} }; // only a handoff captures its value
     for (const [key, value] of Object.entries(raw)) {
       if (STRUCTURE.has(key)) continue;
@@ -751,15 +757,22 @@ function build({ dynamicPage = true, undo = 'works' } = {}) {
   }
 
   history = [copyItems(items)];
-  return { fake: { figma, messages, ui, document: () => content(items) }, restore };
+  // The person's side. What they do ends the step a batch is in; whether that step is their own or one with the batch's changes
+  // so far (merged) could not be told apart in live Figma, so a test has to hold under both.
+  const by = {
+    person(action, { merged = false } = {}) { if (!merged) commitUndo(); action(); commitUndo(); },
+    personUndo() { undoStep(); },
+    personRedo() { if (redo.length) { history.push(redo.pop()); show(history.at(-1)); } }
+  };
+  return { fake: { figma, messages, ui, ...by, document: () => content(items) }, restore };
 }
 
 /**
  * options.dynamicPage (default true): false lifts the two dynamic-page refusals, a synchronous mainComponent read
  * and the children of a page that was not loaded.
- * options.undo: what figma.triggerUndo() does. 'works' (default) goes back to the last commitUndo(); 'nothing' changes nothing;
- * 'partial' removes what was created and leaves the changed and deleted as they are; 'previous' is 'works', but with nothing
- * to take back since the last commit it takes back the step before it, which would be the person's own.
+ * options.undo: what figma.triggerUndo() does. 'works' (default) is what live Figma does; 'nothing' changes nothing; 'partial'
+ * removes what the newest step created and leaves what it changed and deleted as it is.
+ * fake.person(action, { merged }) does something by hand, fake.personUndo() and fake.personRedo() are the person's Ctrl+Z and its Redo.
  * fake.document() gives the whole document as data, to compare before and after.
  */
 export function createFake(options) { return build(options).fake; }
@@ -775,6 +788,7 @@ export function fromRaw(rawSnapshot, { handoff, ...options } = {}) {
   return fake;
 }
 
+const PLUGIN = new vm.Script(readFileSync(new URL('../plugin/code.js', import.meta.url), 'utf8'), { filename: 'plugin/code.js' });
 /**
  * Runs plugin/code.js against the fake. `run` sends one command as the panel would and returns its result.
  * `evaluate` runs source in the plugin's scope; its values belong to the vm realm, so clone them before deepEqual.
@@ -784,7 +798,7 @@ export function fromRaw(rawSnapshot, { handoff, ...options } = {}) {
 export function loadPlugin(fake, { key = '' } = {}) {
   const context = vm.createContext({ figma: fake.figma, __uiFiles__: guard({ main: '', key }, '__uiFiles__'), console, setTimeout, clearTimeout });
   const evaluate = source => vm.runInContext(source, context);
-  vm.runInContext(readFileSync(new URL('../plugin/code.js', import.meta.url), 'utf8'), context, { filename: 'plugin/code.js' });
+  PLUGIN.runInContext(context);
   let sequence = 0;
   return {
     evaluate,
