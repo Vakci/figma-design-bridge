@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { createFake, loadPlugin } from './fake-figma.mjs';
 
 const smoke = JSON.parse(readFileSync(new URL('../examples/smoke.json', import.meta.url), 'utf8'));
-const FAILS = { op: 'node.update', nodeId: '9:9' };
+const FAILS = { op: 'page.set', nodeId: '0:0' };
 const batch = (...commands) => ({ op: 'batch', commands });
 const clone = value => JSON.parse(JSON.stringify(value));
 function open(options) {

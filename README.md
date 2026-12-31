@@ -146,6 +146,7 @@ You do not need this part to work with an agent; the skill has a shorter form of
 }
 ```
 
+- A field that is not listed below is refused before anything runs. So is an ID that leads nowhere, when the command changes something.
 - `ref` names a result. Later operations of the same batch use it as `$card` for an ID, a paint or a `var`, and the answer gives the real IDs in `refs`. Text that starts with `$` stays text, and native `boundVariables` need real IDs.
 - `props` has the names and values of the Figma Plugin API; an unknown name is refused before anything runs. Fonts are loaded for you.
 - A paint in `fills`, `strokes`, the `paints` of a style or a text range is `"#RRGGBB"`, `"#RRGGBBAA"`, a variable ID, `{"color": "#172622", "var": "VariableID:1:2"}`, or a native paint. A picture is `{"type": "IMAGE", "file": "hero.jpg", "scaleMode": "FILL"}`.
@@ -166,7 +167,7 @@ An operation that changes the document answers `{ "id": … }`, plus what is nam
 | `tree` | `nodeId?` (the open page), `depth?` 0–20 (3), `maxNodes?` up to 2000 (300). One line of text per node. |
 | `find` | One or more of `name`, `type`, `text`, `component`; `in?` a node, `0:0` for all pages; `limit?` up to 500 (50). |
 | `get` | `nodeId`, `depth?` 0–5 (2), at most 500 descendants. Leaves out defaults, which the skill lists. `fields?` picks properties by name; `raw?: true` gives everything in Figma's own form. `vectorPaths` comes only when `fields` names it. |
-| `colors` | `nodeId`, `maxNodes?` up to 5000. Each color with its uses, variables, styles and number of unbound uses. |
+| `colors` | `nodeId`, `maxNodes?` up to 5000. Each color with its uses, variables, styles and number of unbound uses, three of its `nodes` and, as `more`, how many others. With `hex?` that one color, with up to 500 nodes. |
 | `palette` | `nodeId` or `file`; `count?` 1–16 (6); `points?` `[[x, y]]` in percent. Main colors of a picture, or of a node as it looks. |
 | `styles`, `variables`, `fonts` | `query?`, a part of the name; `fonts` requires it and gives at most 100 families. |
 | `export` | `nodeId`, `format?` PNG, JPG, SVG or PDF; for PNG and JPG `scale?` 0.1–4 or `max?`, the longer side in pixels, which only shrinks. Gives base64 `data`; `design-bridge export` and `preview` write a file. |

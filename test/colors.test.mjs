@@ -60,7 +60,7 @@ test('colors tells a bound use from a raw one and names the raw ones first', asy
   const { colors: [ink, stop, white] } = await read({ op: 'colors', nodeId: refs.root });
   assert.deepEqual(white, { hex: '#FFFFFF', count: 1, roles: { gradient: 1 }, unbound: 1, nodes: white.nodes });
   // The fake keeps the colour a stop was written with, so the bound stop reads as black.
-  assert.deepEqual(ink, { hex: '#17211B', count: 6, roles: { fill: 6 }, variables: [refs.ink], styles: [refs.style], unbound: 2, nodes: [refs.e, refs.f, refs.a] });
+  assert.deepEqual(ink, { hex: '#17211B', count: 6, roles: { fill: 6 }, variables: [refs.ink], styles: [refs.style], unbound: 2, nodes: [refs.e, refs.f, refs.a], more: 3 });
   assert.deepEqual(stop, { hex: '#000000', count: 1, roles: { gradient: 1 }, variables: [refs.ink], unbound: 0, nodes: white.nodes });
   assert.equal((await read({ op: 'colors', nodeId: refs.other })).colors[0].unbound, 0);
 });
@@ -81,7 +81,32 @@ test('colors says what it cut: nodes, and colours after the first 50', async () 
   assert.equal(part.colors.length, 10); assert.equal(part.scanned, 11); assert.equal(part.truncated, true); assert.ok(!('more' in part));
   assert.equal((await read({ op: 'colors', nodeId: root, maxNodes: 61 })).truncated, false);
   assert.equal((await read({ op: 'colors', nodeId: '0:0' })).scanned, 63, 'the document and its page');
-  for (const maxNodes of [0, 5001, 1.5]) await refused({ op: 'colors', nodeId: root, maxNodes }, /maxNodes must be 1–5000/);
+  for (const maxNodes of [0, 5001, 1.5]) await refused({ op: 'colors', nodeId: root, maxNodes }, /maxNodes: .*1–5000/);
+});
+
+test('colors says how many nodes it did not list, and with a hex lists them all, each once', async () => {
+  const { read, make } = open(), both = shape({ fills: ['#E4572E'], strokes: ['#E4572E'] });
+  const { root } = await make({ op: 'node.create', kind: 'FRAME', ref: 'root', props: { fills: [] }, children: [shape({ fills: ['#E4572E80'] }), both, shape({ fills: ['#E4572E'] }), shape({ fills: ['#E4572E'] })] });
+  const listed = async more => (await read({ op: 'colors', nodeId: root, ...more })).colors;
+  assert.ok((await listed()).every(item => !('more' in item)), 'three nodes are all of them');
+  await make({ op: 'node.create', kind: 'RECTANGLE', parentId: root, props: { fills: ['#E4572E'] } });
+  const [red] = await listed(); assert.equal(red.count, 5); assert.equal(red.nodes.length, 3); assert.equal(red.more, 1);
+  for (const hex of ['#E4572E', '#e4572eFF']) {
+    const { colors, ...rest } = await read({ op: 'colors', nodeId: root, hex }), [{ nodes, ...entry }] = colors;
+    assert.deepEqual(rest, { scanned: 6, truncated: false }); assert.equal(colors.length, 1); assert.equal(nodes.length, 4); assert.equal(new Set(nodes).size, 4);
+    assert.deepEqual(entry, { hex: '#E4572E', count: 5, roles: { fill: 4, stroke: 1 }, unbound: 5 });
+  }
+  assert.equal((await listed({ hex: '#E4572E80' }))[0].count, 1); assert.deepEqual(await listed({ hex: '#123456' }), []);
+  for (let i = 0; i < 2; i++) await make({ op: 'node.create', kind: 'FRAME', parentId: root, props: { fills: [] }, children: Array(260).fill(shape({ fills: ['#E4572E'] })) });
+  const [large] = await listed({ hex: '#E4572E' }); assert.equal(large.count, 525); assert.equal(large.nodes.length, 500); assert.equal(large.more, 24);
+});
+
+test('colors --hex reaches the plugin with or without #, which a shell takes for a comment', async t => {
+  const { fake, run } = open(), { cli, commands } = await openCli(t, run), { id } = fake.figma.createFrame();
+  for (const hex of ['ffffff', '#ffffff']) {
+    const { code, json, err } = await cli(['colors', id, '--hex', hex, ...target]);
+    assert.equal(code, 0, err); assert.deepEqual(json.colors[0].nodes, [id]); assert.deepEqual(commands.pop(), { op: 'colors', nodeId: id, hex: '#ffffff' });
+  }
 });
 
 test('colors goes on past a node that Figma cannot read, and says so', async () => {
@@ -167,8 +192,8 @@ test('palette refuses what it cannot read, and the next one works', async () => 
   openPanel(fake);
   await refused({ op: 'palette', data: base64(Buffer.from('not a picture')) }, /could not be read: The source image could not be decoded/);
   for (const [command, message] of [[{}, /nodeId: missing/], [{ nodeId: '1:2', data }, /data: .*nodeId is given/], [{ data: 7 }, /base64/]]) assert.equal((await refused({ op: 'batch', commands: [{ op: 'context' }, { op: 'palette', ...command }] }, message)).mayHaveChanges, false);
-  for (const count of [0, 17, 2.5]) await refused({ op: 'palette', data, count }, /count must be 1–16/);
-  for (const points of [[], [[50]], [[50, 101]], [[-1, 0]], [['50', '50']], fill(51, [1, 1]), '50,50']) await refused({ op: 'palette', data, points }, /points must be/);
+  for (const count of [0, 17, 2.5]) await refused({ op: 'palette', data, count }, /count: .*1–16/);
+  for (const points of [[], [[50]], [[50, 101]], [[-1, 0]], [['50', '50']], fill(51, [1, 1]), '50,50']) await refused({ op: 'palette', data, points }, /points: .*1–50 pairs/);
   // A panel that never answers. Its answer comes after the plugin gave up and must not reach the next command.
   fake.ui.answer('pixels', message => { later.push(message); });
   evaluate('globalThis.waits = []; setTimeout = (run, ms) => { waits.push(ms); Promise.resolve().then(run); return 0; }');

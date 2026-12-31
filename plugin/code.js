@@ -57,41 +57,62 @@ const NODE_INPUT = new Set([...NODE_PROPS, 'padding']);
 const RANGE_INPUT = new Set(['start', 'end', 'characters', ...RANGE_PROPS]);
 const HEX = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i;
 const FIELDS = new Set([...NODE_INPUT, 'parentId', 'component', 'componentProperties', 'componentPropertyDefinitions', 'variantProperties', 'boundVariables', 'absoluteBoundingBox', 'textSegments', 'childCount']);
-// What validate() checks per operation: field → an ID ('id'; 'id?' may be missing), a nonempty 'text', an 'object', any 'value',
-// a list of at least that many IDs (a number), one of the listed values (an array), or a form with its own check.
-const MADE = { parentId: 'id?', props: 'props', ref: 'ref' }, COMBINED = Object.assign({ nodeIds: 1 }, MADE);
+// The kinds of new nodes that have these properties, as a fresh node of each kind showed in live Figma (test/fixtures/fresh-nodes-raw.json).
+// Only for the kinds in CAPTURED: about the others, and about a property that is not listed, nothing is known.
+const CAPTURED = ['FRAME', 'COMPONENT', 'RECTANGLE', 'ELLIPSE', 'TEXT', 'LINE', 'VECTOR', 'SECTION'];
+const ONLY_ON = [
+  ['FRAME COMPONENT', 'clipsContent layoutMode primaryAxisSizingMode counterAxisSizingMode primaryAxisAlignItems counterAxisAlignItems paddingTop paddingRight paddingBottom paddingLeft itemSpacing counterAxisSpacing layoutWrap layoutGrids gridStyleId strokesIncludedInLayout itemReverseZIndex'],
+  ['TEXT', 'characters fontName fontSize textAlignHorizontal textAlignVertical textAutoResize lineHeight letterSpacing paragraphSpacing paragraphIndent textCase textDecoration textStyleId textTruncation maxLines hyperlink'],
+  ['FRAME COMPONENT RECTANGLE ELLIPSE TEXT LINE VECTOR', 'rotation opacity blendMode strokeCap effects effectStyleId layoutAlign layoutGrow layoutPositioning layoutSizingHorizontal layoutSizingVertical minWidth maxWidth minHeight maxHeight constraints isMask maskType constrainProportions'],
+  ['FRAME COMPONENT RECTANGLE ELLIPSE VECTOR SECTION', 'cornerRadius'], ['FRAME COMPONENT RECTANGLE SECTION', 'topLeftRadius topRightRadius bottomLeftRadius bottomRightRadius'],
+  ['FRAME COMPONENT RECTANGLE', 'strokeTopWeight strokeRightWeight strokeBottomWeight strokeLeftWeight'], ['', 'isExposedInstance']
+].map(pair => pair.map(names => names.split(' ')));
+const lacks = (kind, key) => CAPTURED.includes(kind) && ONLY_ON.some(([kinds, keys]) => keys.includes(key) && !kinds.includes(kind));
+const HOLDERS = ['FRAME', 'COMPONENT', 'SECTION']; // The kinds of new nodes that take children.
+const range = (min, max) => ({ min, max }), flag = [undefined, true, false];
+// Every field of every operation; validate() refuses any other. Field → an ID ('id'; 'id?' may be missing), a nonempty 'text', an 'object', any 'value',
+// a list of at least that many IDs (a number), one of the listed values (an array), an optional whole number in a range, or a form with its own check.
+// '-': nothing to check here, or another field's form does it.
+const MADE = { parentId: 'id?', props: 'props', ref: 'ref' }, COMBINED = Object.assign({ nodeIds: 1, index: range(0) }, MADE);
+const SPEC = { kind: '-', props: '-', ref: 'node', children: '-' }; // Of a node to create, also inside `children`.
 const OPERATIONS = {
-  context: {}, document: {}, selection: {}, styles: {}, variables: {}, fonts: { query: 'text' }, tree: { nodeId: 'id?' }, find: { in: 'id?', component: 'id?' },
-  get: { nodeId: 'id' }, colors: { nodeId: 'id' }, palette: { nodeId: 'id?', data: 'image|nodeId' }, export: { nodeId: 'id' }, 'image.get': { nodeId: 'id' }, handoff: { nodeId: 'id' },
-  'node.create': { parentId: 'id?', ref: 'node' },
-  'node.update': { nodeId: 'id', parentId: 'id?', props: 'props' },
+  context: {}, document: {}, selection: {}, styles: { query: 'text?' }, variables: { query: 'text?' }, fonts: { query: 'text' },
+  tree: { nodeId: 'id?', depth: range(0, 20), maxNodes: range(1, 2000) },
+  find: { name: 'filter', type: 'text?', text: 'text?', component: 'main', in: 'id?', limit: range(1, 500) },
+  get: { nodeId: 'id', depth: range(0, 5), fields: 'fields', raw: flag }, colors: { nodeId: 'id', maxNodes: range(1, 5000), hex: 'hex' },
+  palette: { nodeId: 'id?', data: 'image|nodeId', count: range(1, 16), points: 'points' },
+  export: { nodeId: 'id', format: [undefined, 'PNG', 'JPG', 'SVG', 'PDF'], scale: 'scale', max: 'max' },
+  'image.get': { nodeId: 'id', index: range(0) }, handoff: { nodeId: 'id', maxNodes: range(1, 2000) },
+  'node.create': Object.assign({ parentId: 'id?' }, SPEC),
+  'node.update': { nodeId: 'id', parentId: 'id?', index: 'place', props: 'props' },
   'node.delete': { nodeId: 'id', confirm: [true] },
   'node.clone': Object.assign({ nodeId: 'id' }, MADE),
   'node.group': COMBINED, 'node.flatten': COMBINED,
   'node.boolean': Object.assign({}, COMBINED, { nodeIds: 2, operation: ['UNION', 'SUBTRACT', 'INTERSECT', 'EXCLUDE'] }),
   'node.ungroup': { nodeId: 'id' },
-  'image.create': Object.assign({ data: 'image' }, MADE),
+  'image.create': Object.assign({ data: 'image', scaleMode: 'text?' }, MADE),
   'svg.create': Object.assign({ svg: 'text' }, MADE),
   'text.range': { nodeId: 'id', ranges: 'ranges' },
   'component.fromNode': { nodeId: 'id', ref: 'ref' },
-  'component.instance': Object.assign({ componentId: 'id', variant: 'variant' }, MADE),
+  'component.instance': Object.assign({ componentId: 'id', variant: 'variant', componentProperties: '-' }, MADE),
   'component.variants': Object.assign({ componentIds: 2 }, MADE),
-  'component.property': { nodeId: 'id', name: 'text', type: 'text' },
-  'component.property.update': { nodeId: 'id', propertyName: 'text', name: 'name|defaultValue' },
+  'component.property': { nodeId: 'id', name: 'text', type: 'text', defaultValue: '-' },
+  'component.property.update': { nodeId: 'id', propertyName: 'text', name: 'name|defaultValue', defaultValue: '-' },
   'component.property.delete': { nodeId: 'id', propertyName: 'text', confirm: [true] },
   'instance.properties': { nodeId: 'id', properties: 'object' },
   'instance.swap': { nodeId: 'id', componentId: 'id', variant: 'variant' },
   'instance.detach': { nodeId: 'id', ref: 'ref' },
-  'style.upsert': { id: 'existing', kind: Object.keys(STYLE_PROPS), name: 'text', props: 'props', ref: 'ref' },
+  'style.upsert': { id: 'id?', kind: Object.keys(STYLE_PROPS), name: 'text', props: 'props', ref: 'ref' },
   'style.delete': { styleId: 'id', confirm: [true] },
-  'collection.upsert': { id: 'existing', name: 'text', ref: 'ref' },
+  'collection.upsert': { id: 'id?', name: 'text', modeName: 'text?', ref: 'ref' },
   'collection.mode': { collectionId: 'id', name: 'text', modeId: 'text?' },
   'collection.delete': { collectionId: 'id', confirm: [true] },
-  'variable.upsert': { id: 'existing', collectionId: 'id', name: 'text', type: ['COLOR', 'FLOAT', 'STRING', 'BOOLEAN'], values: 'values', value: 'variable', description: 'string?', codeSyntax: 'codeSyntax', ref: 'ref' },
+  'variable.upsert': { id: 'id?', collectionId: 'id', name: 'text', type: ['COLOR', 'FLOAT', 'STRING', 'BOOLEAN'], values: 'values', value: 'variable', modeId: 'text?', scopes: '-', description: 'string?', codeSyntax: 'codeSyntax', ref: 'ref' },
   'variable.delete': { variableId: 'id', confirm: [true] },
-  'variable.bind': { nodeId: 'id', field: 'text', variableId: 'id|null' },
-  'page.create': { name: 'text', ref: 'ref' }, 'page.update': { nodeId: 'id', name: 'text' }, 'page.set': { nodeId: 'id' }, 'selection.set': { nodeIds: 0 }
+  'variable.bind': { nodeId: 'id', field: 'text', variableId: 'id|null', index: range(0) },
+  'page.create': { name: 'text', ref: 'ref' }, 'page.update': { nodeId: 'id', name: 'text' }, 'page.set': { nodeId: 'id' }, 'selection.set': { nodeIds: 0, zoom: flag }
 };
+const ID_OF = { styleId: 'style', variableId: 'variable', collectionId: 'collection' }; // What a field with an ID names, when it is not a node.
 const PLATFORMS = ['WEB', 'ANDROID', 'iOS']; // Of a variable's codeSyntax.
 function assert(condition, message) { if (!condition) throw new Error(message); }
 function isObject(value) { return !!value && typeof value === 'object' && !Array.isArray(value); }
@@ -487,9 +508,7 @@ async function outline(root, depth, maxNodes) {
   return { tree: lines.join('\n'), nodes: lines.length, truncated: items.some(item => item.hidden > 0) };
 }
 async function find(command, context) {
-  const limit = command.limit === undefined ? 50 : command.limit;
-  assert(Number.isInteger(limit) && limit >= 1 && limit <= 500, 'limit must be 1–500');
-  assert(['name', 'type', 'text', 'component'].some(key => command[key] !== undefined), 'find needs name, type, text or component');
+  const { limit = 50 } = command;
   const named = contains(command.name, 'name'), worded = contains(command.text, 'text');
   const type = command.type === undefined ? undefined : required(command.type, 'type').toUpperCase();
   const component = command.component === undefined ? undefined : id(command.component, context);
@@ -523,11 +542,13 @@ async function find(command, context) {
 /**
  * The colours below a node, most used first, and what each use is bound to. Counts paints that are on, in hidden layers too.
  * Not masks and not the parts of a boolean operation: Figma never paints with their colours.
+ * `only`: the one colour to answer for, then with every node that uses it.
  */
-async function colorsOf(root, maxNodes) {
+async function colorsOf(root, maxNodes, only) {
   const found = new Map(), warnings = [], waiting = [root];
   let scanned = 0;
   const use = (code, role, nodeId, bindings, style) => {
+    if (only && code !== only) return;
     if (!found.has(code)) found.set(code, { count: 0, roles: {}, variables: new Set(), styles: new Set(), unbound: 0, free: [], tied: [] });
     const entry = found.get(code), variable = bindings && bindings.color;
     entry.count++;
@@ -560,11 +581,14 @@ async function colorsOf(root, maxNodes) {
     for (let i = children.length - 1; i >= 0; i--) waiting.push(children[i]);
   }
   const all = [...found].sort((a, b) => b[1].count - a[1].count || (a[0] < b[0] ? -1 : 1));
-  const colors = all.slice(0, 50).map(([code, entry]) => Object.assign(
-    { hex: code, count: entry.count, roles: entry.roles },
-    entry.variables.size && { variables: [...entry.variables] }, entry.styles.size && { styles: [...entry.styles] },
-    { unbound: entry.unbound, nodes: [...new Set(entry.free.concat(entry.tied))].slice(0, 3) } // Unbound uses first: they are the ones to act on.
-  ));
+  const colors = all.slice(0, 50).map(([code, entry]) => {
+    const users = [...new Set(entry.free.concat(entry.tied))], nodes = users.slice(0, only ? 500 : 3); // Unbound uses first: they are the ones to act on.
+    return Object.assign(
+      { hex: code, count: entry.count, roles: entry.roles },
+      entry.variables.size && { variables: [...entry.variables] }, entry.styles.size && { styles: [...entry.styles] },
+      { unbound: entry.unbound, nodes }, users.length > nodes.length && { more: users.length - nodes.length }
+    );
+  });
   return Object.assign({ colors }, all.length > colors.length && { more: all.length - colors.length }, { scanned, truncated: waiting.length > 0 }, warnings.length && { warnings });
 }
 const MIN_SHARE = 0.01; // Of the picture; a colour with less is not one of its main colours.
@@ -783,7 +807,7 @@ function takeMark({ found, id }) {
   return now;
 }
 /**
- * Takes a failed batch back with Figma's undo: { leftovers, split }, and context.undone when the document is as before.
+ * Takes a failed batch back with Figma's undo: { leftovers, split, refs }, and context.undone when the document is as before.
  * split: a step, Undo or Redo of the person divided the batch, so not all of it was taken back. Never throws, so that the error of the batch is what gets reported.
  */
 async function rollback(context) {
@@ -804,10 +828,20 @@ async function rollback(context) {
     try { if (figma.currentPage.id === to || !await OBJECTS.node.find(to)) await figma.setCurrentPageAsync(await OBJECTS.node.find(from)); }
     catch (_) { leftovers.push({ id: from, kind: 'unchecked' }); undone = false; }
   }
+  const refs = await livingRefs(context);
   // Last, with no await after it: Redo by the person during the waits above brings the batch back, and its mark with it.
   const last = takeMark(mark);
   context.undone = undone && last === found;
-  return { leftovers, split: mark.broken || before !== undefined && before !== start || after !== mark.end && typeof after === 'string' && after.startsWith(mark.id + ':') || whole && last !== undefined && last !== found };
+  return { leftovers, refs, split: mark.broken || before !== undefined && before !== start || after !== mark.end && typeof after === 'string' && after.startsWith(mark.id + ':') || whole && last !== undefined && last !== found };
+}
+/** The refs of a failed batch without those of objects that a cleanup, a delete or an undo took away. */
+async function livingRefs({ refs }) {
+  const living = {};
+  for (const ref of Object.keys(refs)) {
+    const value = refs[ref], kind = { S: 'style', VariableID: 'variable', VariableCollectionId: 'collection' }[value.split(':')[0]] || 'node';
+    try { if (await OBJECTS[kind].find(value)) living[ref] = value; } catch (_) { /* Not known to be there. */ }
+  }
+  return living;
 }
 function openPage(page, context) {
   context.opened = { from: context.opened ? context.opened.from : figma.currentPage.id, to: page.id };
@@ -843,7 +877,8 @@ async function properties(target, input, context) {
   input = input || {};
   if (input.padding !== undefined) for (const [side, value] of paddingSides(input.padding)) put(side, value); // First, so that a named side wins.
   for (const key of Object.keys(input)) if (key !== 'padding' && !(input[key] === 'MIXED' && partsOf(key).length)) put(key, input[key]);
-  for (const key of [...Object.keys(props), ...Object.keys(bound).filter(name => !FONT_BINDINGS.includes(name))]) assert(key in target, target.type + ' does not support ' + key);
+  const missing = lacking(input, key => key in target);
+  assert(!missing, target.type + ' does not support ' + missing);
   const textStyle = await loadTextStyle(props.textStyleId, context);
   if (props.textStyleId !== undefined) await write(() => target.setTextStyleIdAsync(styleId(props.textStyleId, context)));
   // Writing a value ends its style link or variable binding, rewriting a text drops its mixed styling, and the rows need a wrapping frame.
@@ -999,9 +1034,7 @@ async function operation(command, context) {
   const brief = value => answer(value, command, context);
   switch (command.op) {
     case 'handoff': {
-      const maxNodes = command.maxNodes === undefined ? 500 : command.maxNodes;
-      assert(Number.isInteger(maxNodes) && maxNodes >= 1 && maxNodes <= 2000, 'maxNodes must be 1–2000');
-      const root = await loadedNode(command.nodeId, context);
+      const { maxNodes = 500 } = command, root = await loadedNode(command.nodeId, context);
       assert(!['DOCUMENT', 'PAGE'].includes(root.type), 'Choose a frame or component for handoff');
       return handoff(root, context, maxNodes);
     }
@@ -1017,33 +1050,22 @@ async function operation(command, context) {
       return nodes;
     }
     case 'get': {
-      const depth = command.depth === undefined ? 2 : command.depth;
-      assert(Number.isInteger(depth) && depth >= 0 && depth <= 5, 'depth must be 0–5');
-      const { fields } = command;
-      if (fields !== undefined) {
-        assert(Array.isArray(fields) && fields.length > 0, 'fields must be a nonempty array of property names');
-        for (const field of fields) assert(FIELDS.has(field), 'Unknown field: ' + field);
-      }
+      const { depth = 2, fields } = command;
       const raw = await snapshot(await loadedNode(command.nodeId, context), depth, { remaining: 500, paths: !!fields && fields.includes('vectorPaths') });
       if (command.raw === true) return fields ? picked(raw, fields) : trimmed(raw);
       return fields ? compact(raw, fields) : styled(raw, context);
     }
     case 'tree': {
-      const depth = command.depth === undefined ? 3 : command.depth, maxNodes = command.maxNodes === undefined ? 300 : command.maxNodes;
-      assert(Number.isInteger(depth) && depth >= 0 && depth <= 20, 'depth must be 0–20');
-      assert(Number.isInteger(maxNodes) && maxNodes >= 1 && maxNodes <= 2000, 'maxNodes must be 1–2000');
+      const { depth = 3, maxNodes = 300 } = command;
       return outline(command.nodeId === undefined ? figma.currentPage : await loadedNode(command.nodeId, context), depth, maxNodes);
     }
     case 'find': return find(command, context);
     case 'colors': {
       const { maxNodes = 5000 } = command;
-      assert(Number.isInteger(maxNodes) && maxNodes >= 1 && maxNodes <= 5000, 'maxNodes must be 1–5000');
-      return colorsOf(await loadedNode(command.nodeId, context), maxNodes);
+      return colorsOf(await loadedNode(command.nodeId, context), maxNodes, command.hex && hex(color(command.hex))); // Written the way the answer writes it.
     }
     case 'palette': {
-      const { count = 6, points } = command, percent = value => Number.isFinite(value) && value >= 0 && value <= 100;
-      assert(Number.isInteger(count) && count >= 1 && count <= 16, 'count must be 1–16');
-      assert(points === undefined || Array.isArray(points) && points.length > 0 && points.length <= 50 && points.every(point => Array.isArray(point) && point.length === 2 && point.every(percent)), 'points must be 1–50 pairs [x, y], each in percent of the picture, 0–100');
+      const { count = 6, points } = command;
       let { data } = command;
       if (data === undefined) {
         const target = await loadedNode(command.nodeId, context);
@@ -1089,7 +1111,7 @@ async function operation(command, context) {
         const parent = await parentNode(command.parentId, context);
         if (command.index !== undefined) checkIndex(command.index, parent);
         await change(target, context, () => command.index === undefined ? parent.appendChild(target) : parent.insertChild(command.index, target));
-      } else assert(command.index === undefined, 'index requires parentId');
+      }
       await properties(target, command.props, context);
       return brief(target);
     }
@@ -1309,12 +1331,7 @@ async function operation(command, context) {
     case 'export': {
       const target = await loadedNode(command.nodeId, context);
       const { format = 'PNG', scale = 1, max } = command, options = { format };
-      assert(['PNG', 'JPG', 'SVG', 'PDF'].includes(format), 'format must be PNG, JPG, SVG or PDF');
-      assert(Number.isFinite(scale) && scale >= 0.1 && scale <= 4, 'scale must be 0.1–4');
-      assert(max === undefined || Number.isFinite(max) && max >= 1, 'max must be a number of pixels, at least 1');
-      assert(max === undefined || command.scale === undefined, 'Give scale or max, not both');
       if (format === 'PNG' || format === 'JPG') options.constraint = { type: 'SCALE', value: scale };
-      else assert(max === undefined && command.scale === undefined, 'scale and max work only for PNG and JPG');
       if (max !== undefined) {
         assert('width' in target, 'max needs the size of a node and a page has none; export a frame');
         options.constraint = fitting(target, max);
@@ -1349,23 +1366,33 @@ function nearest(wrong, names) {
   }
   return ranked.sort((a, b) => a[0] - b[0]).slice(0, 3).map(item => item[1]);
 }
+const close = (name, names, prefix) => { const list = nearest(name, names); return list.length ? '; nearest: ' + list.map(item => prefix + item).join(', ') : ''; };
+/** What is wrong with the first field that is not in `names`, as { field, message }. Ignoring it would answer ok to a command that did something else. */
+function stray(value, names) {
+  const key = Object.keys(value).find(name => value[name] !== undefined && !names.includes(name));
+  if (key !== undefined) return { field: clip(key, 40), message: 'unknown field' + (key === 'atomic' ? '; it stands beside "commands", for the whole batch' : close(key, names, '') || '; allowed: ' + names.filter(name => name !== 'op').join(', ')) };
+}
+function refusal(commands, index, field, message) {
+  const { op } = Object(Object(commands)[index]);
+  return Object.assign(new Error('Operation ' + index + (typeof op === 'string' && field !== 'op' ? ' (' + op + ')' : '') + ', ' + field + ': ' + message), { failedIndex: index, field });
+}
+/** The first of these properties that `has` does not know. A shorthand stands for what it sets, and "MIXED" of a whole for nothing. */
+const lacking = (input, has) => Object.keys(input || {}).find(key => !(input[key] === 'MIXED' && partsOf(key).length) && !has(key === 'padding' ? PADDINGS[0] : FONT_BINDINGS.includes(key) ? 'fontName' : key));
 /**
- * Refuses a batch that cannot succeed, before anything runs. Checks only what this file fixes: operations, required fields,
- * property names, refs, the node limit and its own short forms. Which value or property a node takes is for Figma to say.
+ * Refuses a batch that cannot succeed, before anything runs. Checks what this file fixes: operations, fields, property names, refs,
+ * the node limit and its own short forms, and what a new node of a kind is known to lack. Which value a property takes is for Figma to say.
+ * Returns the IDs that the batch names, for checkIds().
  */
 function validate(commands) {
   let index = 0, created = 0;
-  const later = new Map(), defined = new Map(); // ref → operation that makes it
-  const refuse = (field, message) => {
-    const { op } = Object(Object(commands)[index]);
-    throw Object.assign(new Error('Operation ' + index + (typeof op === 'string' && field !== 'op' ? ' (' + op + ')' : '') + ', ' + field + ': ' + message), { failedIndex: index, field });
-  };
+  const later = new Map(), defined = new Map(), ids = []; // ref → operation that makes it
+  const refuse = (field, message) => { throw refusal(commands, index, field, message); };
   const found = value => value === undefined ? 'missing' : 'found ' + clip(JSON.stringify(value), 24);
-  const close = (name, names, prefix) => { const list = nearest(name, names); return list.length ? '; nearest: ' + list.map(item => prefix + item).join(', ') : ''; };
   const check = (passes, field, value, needed) => { if (!passes) refuse(field, found(value) + '; needs ' + needed); };
-  const reference = (value, field, needed) => {
+  const reference = (value, field, kind, needed) => {
     check(typeof value === 'string' && value, field, value, needed || 'an ID or the $ref of an earlier operation');
-    if (value[0] !== '$' || defined.has(value.slice(1))) return;
+    if (value[0] !== '$') { if (kind) ids.push({ index, field, kind, value }); return; }
+    if (defined.has(value.slice(1))) return;
     const name = clip(value, 40), at = later.get(value.slice(1));
     refuse(field, at === undefined ? name + ' is never defined' + close(value.slice(1), defined.keys(), '$') : name + ' is defined later' + (at === index ? ' in this operation' : ', by operation ' + at) + '; it has to come first');
   };
@@ -1377,12 +1404,12 @@ function validate(commands) {
   };
   const hexOrVariable = (value, field) => {
     if (typeof value.color === 'string') check(HEX.test(value.color), field, value.color, '"#RRGGBB" or "#RRGGBBAA"');
-    if (value.var !== undefined) reference(value.var, field, 'a variable ID or $ref in "var"');
+    if (value.var !== undefined) reference(value.var, field, 'variable', 'a variable ID or $ref in "var"');
   };
   const image = (value, field) => check(typeof value === 'string' && value, field, value, 'an image as base64; in a file for design-bridge run, give its path in "file" instead');
   const paint = (value, field) => {
     const needed = '"#RRGGBB", "#RRGGBBAA", a variable ID, a $ref, or an object with color, var or type';
-    if (typeof value === 'string' && /^(\$|VariableID:)/.test(value)) return reference(value, field);
+    if (typeof value === 'string' && /^(\$|VariableID:)/.test(value)) return reference(value, field, 'variable');
     if (typeof value === 'string') return check(HEX.test(value), field, value, needed);
     check(isObject(value) && (value.color !== undefined || value.var !== undefined || value.type !== undefined), field, value, needed);
     if (value.type === undefined || value.type === 'SOLID') hexOrVariable(value, field);
@@ -1409,20 +1436,31 @@ function validate(commands) {
       else if (key === 'padding') {
         const sides = [].concat(value);
         check((!Array.isArray(value) || [2, 4].includes(sides.length)) && sides.every(side => Number.isFinite(side) || isBinding(side)), field, value, 'a number, [vertical, horizontal] or [top, right, bottom, left]');
-        for (const side of sides) if (isBinding(side)) reference(side.var, field);
-      } else if (binds) reference(value.var, field, 'a variable ID or $ref in "var"');
-      else if (key.endsWith('StyleId') && value !== '') reference(value, field, 'a style ID, a $ref, or "" for none');
+        for (const side of sides) if (isBinding(side)) reference(side.var, field, 'variable');
+      } else if (binds) reference(value.var, field, 'variable', 'a variable ID or $ref in "var"');
+      else if (key.endsWith('StyleId') && value !== '') reference(value, field, 'style', 'a style ID, a $ref, or "" for none');
+      else if (names === NODE_INPUT && (key === 'width' || key === 'height')) check(value >= 0.01 && Number.isFinite(value) || key === 'height' && value === 0, field, value, 'a number above 0'); // The height of a line is 0.
     }
   };
   const props = (value, names, at) => { if (value) { check(isObject(value), at, value, 'an object'); named(value, names, at); } };
   const count = field => { if (++created > 500) refuse(field, 'node 501 of this batch; at most 500 fit, send the rest in another batch'); };
+  const known = (value, names, at) => { const other = stray(value, names); if (other) refuse(at + other.field, other.message); };
+  /** Properties that a new node of this kind does not have. */
+  const fitting = (kind, values, at) => {
+    const key = lacking(values, name => !lacks(kind, name));
+    if (key) refuse(at + '.' + key, kind + ' does not support ' + key);
+    if (kind !== 'LINE' && Object(values).height === 0) refuse(at + '.height', 'found 0; needs a number above 0');
+  };
   const nodeSpec = (spec, at) => {
     check(isObject(spec), at.slice(0, -1), spec, 'an object with a kind');
+    if (at) known(spec, Object.keys(SPEC), at); // The fields of the operation itself have been checked.
     count(at.slice(0, -1) || 'op');
     check(Object.prototype.hasOwnProperty.call(FACTORIES, spec.kind), at + 'kind', spec.kind, Object.keys(FACTORIES).join(', '));
     props(spec.props, NODE_INPUT, at + 'props');
+    fitting(spec.kind, spec.props, at + 'props');
     define(spec.ref, at + 'ref');
     if (spec.children === undefined) return;
+    if (!HOLDERS.includes(spec.kind)) refuse(at + 'children', spec.kind + ' cannot contain children');
     check(Array.isArray(spec.children), at + 'children', spec.children, 'an array of nodes');
     spec.children.forEach((child, i) => nodeSpec(child, at + 'children[' + i + '].'));
   };
@@ -1431,14 +1469,42 @@ function validate(commands) {
     value.forEach((range, i) => {
       const at = field + '[' + i + ']';
       check(isObject(range), at, range, 'an object with start and end');
-      for (const key of ['start', 'end']) check(Number.isInteger(range[key]), at + '.' + key, range[key], 'a character offset');
+      for (const key of ['start', 'end']) check(Number.isInteger(range[key]) && range[key] >= 0, at + '.' + key, range[key], 'a character offset');
+      check(range.start < range.end, at + '.end', range.end, 'an offset after start');
       named(range, RANGE_INPUT, at);
     });
   };
   const forms = {
-    id: (value, field) => reference(value, field),
-    'id?': (value, field) => { if (value) reference(value, field); },
-    'id|null': (value, field) => { if (value !== null) reference(value, field, 'a variable ID, a $ref, or null to unbind'); },
+    '-': () => {},
+    id: (value, field, { op }) => reference(value, field, field === 'id' ? BY_ID[op][0] : ID_OF[field] || 'node'),
+    'id?': (value, field, command) => { if (value !== undefined) forms.id(value, field, command); },
+    'id|null': (value, field) => { if (value !== null) reference(value, field, 'variable', 'a variable ID, a $ref, or null to unbind'); },
+    main: (value, field) => { if (value !== undefined) reference(value, field); }, // Of a library too, which the document does not have.
+    place: (value, field, { parentId }) => {
+      if (value === undefined) return;
+      check(Number.isInteger(value) && value >= 0, field, value, 'a place among the children, from 0');
+      if (parentId === undefined) refuse(field, 'needs parentId beside it, also to reorder in the same parent');
+    },
+    filter: (value, field, command) => {
+      if (['name', 'type', 'text', 'component'].every(key => command[key] === undefined)) refuse(field, 'missing; find needs name, type, text or component');
+      forms['text?'](value, field);
+    },
+    fields: (value, field) => {
+      if (value === undefined) return;
+      check(Array.isArray(value) && value.length > 0, field, value, 'an array of property names');
+      value.forEach((item, i) => { if (!FIELDS.has(item)) refuse(field + '[' + i + ']', 'unknown property, ' + found(item) + close(item, FIELDS, '')); });
+    },
+    hex: (value, field) => check(value === undefined || typeof value === 'string' && HEX.test(value), field, value, '"#RRGGBB" or "#RRGGBBAA"'),
+    points: (value, field) => {
+      const percent = item => Number.isFinite(item) && item >= 0 && item <= 100;
+      check(value === undefined || Array.isArray(value) && value.length > 0 && value.length <= 50 && value.every(point => Array.isArray(point) && point.length === 2 && point.every(percent)), field, value, '1–50 pairs [x, y], each in percent of the picture, 0–100');
+    },
+    scale: (value, field, command) => { check(value === undefined || Number.isFinite(value) && value >= 0.1 && value <= 4, field, value, 'a number, 0.1–4'); forms.pixels(value, field, command); },
+    max: (value, field, command) => {
+      check(value === undefined || Number.isFinite(value) && value >= 1, field, value, 'a number of pixels, at least 1'); forms.pixels(value, field, command);
+      check(value === undefined || command.scale === undefined, field, value, 'to be left out when scale is given');
+    },
+    pixels: (value, field, { format }) => check(value === undefined || ['PNG', 'JPG', undefined].includes(format), field, value, 'to be left out for ' + format),
     text: (value, field) => check(typeof value === 'string' && value, field, value, 'a nonempty string'),
     object: (value, field) => check(isObject(value), field, value, 'an object'),
     image,
@@ -1447,11 +1513,13 @@ function validate(commands) {
       else if (value === undefined) refuse('nodeId', 'missing; needs a node ID, or an image in "file" instead');
       else image(value, field);
     },
-    props: (value, field, { op, kind }) => props(op === 'image.create' && value ? Object.assign({}, value, { fills: [] }) : value, op === 'style.upsert' ? new Set(kind === undefined ? [].concat(...Object.values(STYLE_PROPS)) : STYLE_PROPS[kind]) : NODE_INPUT, field), // The image replaces fills.
+    props: (value, field, { op, kind }) => {
+      if (op === 'image.create') fitting('RECTANGLE', value, field);
+      props(op === 'image.create' && value ? Object.assign({}, value, { fills: [] }) : value, op === 'style.upsert' ? new Set(kind === undefined ? [].concat(...Object.values(STYLE_PROPS)) : STYLE_PROPS[kind]) : NODE_INPUT, field); // The image replaces fills.
+    },
     ref: define,
     node: (_value, _field, command) => nodeSpec(command, ''),
     ranges,
-    existing: (value, field) => { if (value !== undefined) reference(value, field); },
     'text?': (value, field) => { if (value !== undefined) forms.text(value, field); },
     'string?': (value, field) => check(value === undefined || typeof value === 'string', field, value, 'a string'),
     'name|defaultValue': (value, field, { defaultValue }) => {
@@ -1479,7 +1547,7 @@ function validate(commands) {
     variable: (value, field, { type, values }) => {
       if (values !== undefined) return check(value === undefined, field, value, 'to be left out when values is given');
       check(value !== undefined, field, value, 'a value');
-      if (value && value.alias) reference(value.alias, field + '.alias');
+      if (value && value.alias) reference(value.alias, field + '.alias', 'variable');
       else if (type === 'COLOR' && typeof value === 'string') check(HEX.test(value), field, value, '"#RRGGBB", "#RRGGBBAA", an RGBA object or {"alias": id}');
     }
   };
@@ -1499,26 +1567,56 @@ function validate(commands) {
     if (command.return !== undefined && command.return !== 'node') refuse('return', found(command.return) + '; return can only be "node"');
     if (command.op === 'image.create') count('op');
     const fields = OPERATIONS[command.op];
+    known(command, ['op'].concat(Object.keys(fields), READ_OPS.has(command.op) ? [] : 'return'), '');
     for (const field of Object.keys(fields)) {
       const form = fields[field], value = command[field];
       if (value === undefined && 'id' in fields && command.id !== undefined) continue; // An existing object needs only what changes.
-      if (Array.isArray(form)) check(form.includes(value), field, value, form.join(', '));
+      if (Array.isArray(form)) check(form.includes(value), field, value, form.filter(item => item !== undefined).join(', '));
+      else if (isObject(form)) check(value === undefined || Number.isInteger(value) && value >= form.min && !(value > form.max), field, value, 'a whole number, ' + form.min + (form.max === undefined ? ' or more' : '–' + form.max));
       else if (typeof form === 'number') {
         check(Array.isArray(value) && value.length >= form, field, value, 'an array of at least ' + form + ' IDs');
-        value.forEach((item, i) => reference(item, field + '[' + i + ']'));
+        value.forEach((item, i) => {
+          reference(item, field + '[' + i + ']', 'node');
+          if (form && value.indexOf(item) < i) refuse(field + '[' + i + ']', quoted(item, 40) + ' is there twice'); // A selection takes it.
+        });
       } else forms[form](value, field, command);
     }
+  }
+  return ids;
+}
+/** Refuses what the document shows cannot work: an ID that leads nowhere and, in node.update, a property that the node does not have. */
+async function checkIds(ids, commands) {
+  const objects = new Map(), turned = new Set();
+  for (const { index, field, kind, value } of ids) {
+    const { op, props } = commands[index], key = kind + ' ' + value;
+    if (!objects.has(key)) {
+      try { objects.set(key, await OBJECTS[kind].find(value)); } catch (_) { objects.set(key, undefined); /* Then nothing is known about it. */ }
+    }
+    const target = objects.get(key);
+    // Not a layer of an instance: a swap or a new layer in its component can bring it before its operation runs.
+    if (target === null && !value.includes(';')) throw refusal(commands, index, field, kind[0].toUpperCase() + kind.slice(1) + ' not found: ' + clip(value, 80));
+    if (field !== 'nodeId') continue;
+    if (['component.fromNode', 'instance.detach'].includes(op)) turned.add(value); // From here on it may be of another type.
+    if (op !== 'node.update' || !target || turned.has(value)) continue;
+    const other = lacking(props, name => name in target);
+    if (other) throw refusal(commands, index, 'props.' + other, target.type + ' does not support ' + other);
+    if (Object(props).height === 0 && target.type !== 'LINE') throw refusal(commands, index, 'props.height', 'found 0; needs a number above 0');
   }
 }
 async function execute(command) {
   const context = { refs: Object.create(null), bytes: 0, size: 0, textStyles: new Map() };
-  const results = [], commands = command && command.op === 'batch' ? command.commands : [command];
+  const results = [], batch = isObject(command) && command.op === 'batch';
+  let commands = batch ? command.commands : [command], mutating;
+  if (!batch && isObject(command) && 'atomic' in command) { commands = [Object.assign({}, command)]; delete commands[0].atomic; }
   try {
-    validate(commands);
+    const other = batch && stray(command, ['op', 'commands', 'atomic']);
+    if (other) throw Object.assign(new Error(other.field + ': ' + other.message), { field: other.field });
+    const ids = validate(commands);
     if (![undefined, true, false].includes(command.atomic)) throw Object.assign(new Error('atomic: needs true or false'), { field: 'atomic' });
+    mutating = commands.some(c => !READ_OPS.has(c.op));
+    if (mutating) await checkIds(ids, commands); // Reads alone leave nothing half done, and what the first ones found is worth having.
   }
   catch (error) { return { ok: false, error: error.message, failedIndex: error.failedIndex, field: error.field, mayHaveChanges: false }; }
-  const mutating = commands.some(c => !READ_OPS.has(c.op));
   const atomic = mutating && (command.atomic === undefined ? ATOMIC_DEFAULT : command.atomic);
   let index = 0;
   if (atomic) context.before = await record(commands);
@@ -1526,16 +1624,16 @@ async function execute(command) {
     if (mutating) figma.commitUndo();
     if (atomic) context.mark = startMark();
     for (; index < commands.length; index++) { if (atomic && index) renewMark(context.mark); results.push(counted(await operation(commands[index], context), context)); }
-    return Object.assign({ ok: true, data: command.op === 'batch' ? results : results[0], refs: context.refs }, atomic && (takeMark(context.mark) !== context.mark.start || context.mark.broken) && { warnings: ['The document was changed by Undo while the batch ran. Inspect it before using these ids.'] });
+    return Object.assign({ ok: true, data: batch ? results : results[0], refs: context.refs }, atomic && (takeMark(context.mark) !== context.mark.start || context.mark.broken) && { warnings: ['The document was changed by Undo while the batch ran. Inspect it before using these ids.'] });
   } catch (error) {
     const failure = { ok: false, error: error && error.message ? error.message : String(error), failedIndex: index };
     if (context.mark) {
-      const { leftovers, split } = await rollback(context);
+      const { leftovers, split, refs } = await rollback(context);
       // After a rollback the IDs of what the batch made lead nowhere, so none are given.
       if (context.undone) return Object.assign(failure, { completed: [], refs: {}, rolledBack: true, mayHaveChanges: false });
-      return Object.assign(failure, { completed: results, refs: context.refs, rolledBack: false, leftovers, mayHaveChanges: true }, split && { recovery: 'The document was edited while the batch ran, so only part of it was taken back. Inspect before retrying.' });
+      return Object.assign(failure, { completed: results, refs, rolledBack: false, leftovers, mayHaveChanges: true }, split && { recovery: 'The document was edited while the batch ran, so only part of it was taken back. Inspect before retrying.' });
     }
-    return Object.assign(failure, { completed: results, refs: context.refs, mayHaveChanges: mutating, recovery: mutating ? 'Batch stopped. Inspect the document before retrying. Figma Undo can revert the command.' : undefined });
+    return Object.assign(failure, { completed: results, refs: await livingRefs(context), mayHaveChanges: mutating, recovery: mutating ? 'Batch stopped. Inspect the document before retrying. Figma Undo can revert the command.' : undefined });
   } finally { if (mutating && !context.undone) figma.commitUndo(); }
 }
 

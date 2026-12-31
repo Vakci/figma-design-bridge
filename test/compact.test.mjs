@@ -267,7 +267,7 @@ test('raw with fields gives the named properties of the raw node', async () => {
   assert.deepEqual(button.mainComponent, { id: '1:15', name: 'Style=Primary' }); assert.ok(!('truncated' in whole) && !('fills' in button));
   const { data: { id: box } } = await plugin.run({ op: 'node.create', kind: 'RECTANGLE' });
   assert.equal((await plugin.run({ op: 'get', nodeId: box, raw: true, fields: ['cornerSmoothing'] })).data.cornerSmoothing, 0, 'one that raw leaves out at its default is there when it is named');
-  assert.match((await own.run({ op: 'get', nodeId: live.id, raw: true, fields: ['itemspacing'] })).error, /Unknown field/);
+  assert.match((await own.run({ op: 'get', nodeId: live.id, raw: true, fields: ['itemspacing'] })).error, /unknown property.*itemSpacing/);
 });
 
 test('a node cut by depth keeps childCount and truncated; a complete one does not need them', () => {
@@ -314,7 +314,7 @@ test('fields returns exactly the named properties plus id, type and name, defaul
   const own = loadPlugin(fromRaw(live, { handoff })), run = command => own.run({ op: 'get', nodeId: live.id, depth: 1, ...command });
   const { data } = await run({ fields: ['itemSpacing'] });
   assert.deepEqual(data.children[0], { id: '1:21', type: 'FRAME', name: 'Header', itemSpacing: 0, childCount: 2, truncated: true });
-  assert.match((await run({ fields: ['itemspacing'] })).error, /Unknown field: itemspacing/);
+  assert.match((await run({ fields: ['itemspacing'] })).error, /fields\[0\]: unknown property.*itemSpacing/);
   assert.equal((await run({ fields: 'width' })).ok, false); assert.equal((await run({ fields: [] })).ok, false);
 });
 

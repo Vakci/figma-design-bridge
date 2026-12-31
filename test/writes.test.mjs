@@ -217,7 +217,7 @@ test('the font of a text style is loaded before the style is applied', async () 
 test('a line takes a width, with or without its height 0; other nodes still need a height', async () => {
   const { read, run, raw } = open();
   for (const props of [{ width: 200 }, { width: 200, height: 0 }]) { const { width, height } = await raw((await read({ op: 'node.create', kind: 'LINE', props })).id); assert.deepEqual([width, height], [200, 0]); }
-  assert.match((await run({ op: 'node.create', kind: 'RECTANGLE', props: { height: 0 } })).error, /Dimensions/);
+  assert.match((await run({ op: 'node.create', kind: 'RECTANGLE', props: { height: 0 } })).error, /props\.height: found 0; needs a number above 0/);
 });
 
 // --- validation ---
@@ -242,7 +242,7 @@ test('a malformed operation fails at its index and field, and nothing runs', asy
     [{ op: 'node.updaet', nodeId: '1:1' }, 'op', /node\.update/], [{ op: long }, 'op', /found "xxx/], [{ op: 'constructor' }, 'op', /found/], [{}, 'op', /missing/], [{ op: 'batch', commands: [] }, 'op', /nested/i],
     [box('b', { props: { itemSpacng: 8 } }), 'props.itemSpacng', /itemSpacing/], [box('b', { props: { radius: 8 } }), 'props.radius', /cornerRadius/], [box('b', { props: { [long]: 8 } }), 'props.' + 'x'.repeat(40) + '…', /.*/],
     [box('b', { props: 'x' }), 'props', /object/], [box('b', { props: { boundVariables: { itemSpacing: 'VariableID:1:1' } } }), 'props.boundVariables', /"var"/],
-    [box('b', { children: [box(), { kind: 'TEXT', props: { colour: 1 } }] }), 'children[1].props.colour', /get shows/], [box('b', { children: {} }), 'children', /array/], [box('b', { children: ['x'] }), 'children[0]', /object/],
+    [box('b', { children: [{ kind: 'FRAME' }, { kind: 'TEXT', props: { colour: 1 } }] }), 'children[1].props.colour', /get shows/], [box('b', { children: {} }), 'children', /array/], [box('b', { children: ['x'] }), 'children[0]', /object/],
     [box('b', { kind: 'frame' }), 'kind', /FRAME/], [{ op: 'node.create' }, 'kind', /missing/], [box('b', { return: 'raw' }), 'return', /return can only be "node"/],
     [{ op: 'node.update', props: {} }, 'nodeId', /missing/], [{ op: 'node.update', nodeId: 7 }, 'nodeId', /found 7/], [{ op: 'node.delete', nodeId: '1:1' }, 'confirm', /true/],
     [{ op: 'style.upsert', kind: 'PAINT', name: 'x', props: { fills: [] } }, 'props.fills', /paints/], [{ op: 'style.upsert', kind: 'COLOR', name: 'x' }, 'kind', /PAINT/], [{ op: 'style.upsert', kind: 'TEXT' }, 'name', /missing/],
@@ -274,7 +274,7 @@ test('a $ref used too early says where it is defined', async () => {
   assert.equal(early.failedIndex, 1); assert.equal(early.field, 'nodeId'); assert.match(early.error, /\$b.*operation 3/);
   assert.match((await refused([box('a', { children: [{ kind: 'TEXT', props: { textStyleId: '$b' } }, { kind: 'FRAME', ref: 'b' }] })])).error, /\$b.*later in this operation/);
   assert.match((await refused([box('screen'), { op: 'node.update', nodeId: '$sreen', props: {} }])).error, /never defined.*\$screen/);
-  assert.match((await refused([{ op: 'node.update', nodeId: '1:1', ref: 'x' }, { op: 'node.update', nodeId: '$x' }])).error, /never defined/, 'node.update does not make a ref');
+  assert.match((await refused([{ op: 'node.update', nodeId: '1:1', ref: 'x' }])).error, /ref: unknown field/, 'node.update does not make a ref');
 });
 
 test('a $ref defined in nested children is known to later operations and later siblings', async () => {
@@ -305,6 +305,5 @@ test('validation knows exactly the operations the plugin runs, and passes what w
     { op: 'component.instance', componentId: '1:3', ref: 'action', parentId: '$card', componentProperties: { 'Label#1:4': 'Go' }, props: {} }, { op: 'node.update', nodeId: '$card', props: { paddingTop: 24 } }
   ];
   for (const commands of [starter.commands, json('fixtures/starter-batch-0.2.0.json').commands, helpers]) evaluate('validate')(JSON.parse(JSON.stringify(commands)));
-  // Falsy optional fields and a field the operation ignores have always been accepted.
-  evaluate('validate')([box('a', { parentId: null, props: null, children: [{ kind: 'FRAME', parentId: '$ignored' }] }), { op: 'image.create', data: 'iVBORw==', props: { fills: 'ignored' } }, { op: 'node.update', nodeId: '$a', parentId: '', nodeid: 'x' }, { op: 'variable.bind', nodeId: '1:1', field: 'x', variableId: null }]);
+  evaluate('validate')([box('a', { props: null, children: [{ kind: 'FRAME' }] }), { op: 'image.create', data: 'iVBORw==', props: { fills: 'ignored' } }, { op: 'variable.bind', nodeId: '1:1', field: 'x', variableId: null }]);
 });

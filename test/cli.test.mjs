@@ -120,8 +120,8 @@ test('run --out writes the whole answer and prints ok, refs and out', async t =>
   assert.equal(short.code, 0, short.err);
   assert.deepEqual(short.json, { ok: true, refs: saved.refs, out }); assert.equal(saved.data[1].families[0].family, 'Inter');
   // A failure keeps its reason in the summary: the agent should not have to open the file for it.
-  const failed = await cli(['run', '-', '--out', out, ...target], JSON.stringify({ op: 'batch', commands: [FRAME, { op: 'node.update', nodeId: '9:9' }] }));
-  assert.equal(failed.code, 1); assert.equal(failed.json.failedIndex, 1); assert.match(failed.json.error, /9:9/); assert.equal(failed.json.out, out); assert.ok(!('completed' in failed.json));
+  const failed = await cli(['run', '-', '--out', out, ...target], JSON.stringify({ op: 'batch', commands: [FRAME, { op: 'page.set', nodeId: '0:0' }] }));
+  assert.equal(failed.code, 1); assert.equal(failed.json.failedIndex, 1); assert.match(failed.json.error, /Expected page/); assert.equal(failed.json.out, out); assert.ok(!('completed' in failed.json));
   assert.equal(JSON.parse(readFileSync(out, 'utf8')).completed.length, 1);
   const refused = join(dir, 'refused.json');
   assert.equal((await cli(['run', '-', '--out', refused, '--target', 'ffffff'], JSON.stringify(FRAME))).code, 1); assert.ok(!existsSync(refused));

@@ -12,13 +12,16 @@
 - Skill helpers: `frame` and `text` stay. `paint`, `node`, `create`, `update`, `instance` and `writeBatch` are gone; plain JSON is as short.
 - `get` and `selection` leave out defaults and shorten paints, padding and bindings; `get` takes `fields` and `raw: true`, also together. A text with a text style leaves out the font properties that equal the style's. Operations that change the document answer with `{ id }`, or with the node when the command says `"return": "node"`.
 - New reads: `tree` outlines a page or node with one line per node, `find` searches by name, type, text or component. Both say when they left something out.
-- `document`, `styles` and `variables` return short items with hex colours and `{ alias: id }`, which `style.upsert` and `variable.upsert` take back; `styles` and `variables` filter by `query`. `fonts` needs a `query` and returns at most 100 families.
+- `document`, `styles` and `variables` return short items with hex colours and `{ alias: id }`; `styles` and `variables` filter by `query`. `variable.upsert` takes back `id`, `name`, `description`, `codeSyntax` and `scopes` under these names and `valuesByMode` as `values`; `style.upsert` takes `id` and `name`, `type` as `kind`, and the rest inside `props`. `fonts` needs a `query` and returns at most 100 families.
 - Writes take what reads return: hex colours, variable IDs, `$ref` and `{ color, var }` as paints, and `padding`. `{ "var": id }` as a property value binds it at creation. Writing back a value that is already there keeps its variable or text style.
 - A batch is checked before it runs. An unknown operation or property, a missing field, or a `$ref` that is not defined yet is refused with `failedIndex` and `field`, and nothing changes.
+- A field that an operation, a node in `children` or the batch does not have is refused too; 0.2.0 ignored it and answered `ok: true`. An ID that is given has to be one: `null`, `""`, `0` and `false` no longer mean "none". `atomic` belongs on the batch or on a single command.
+- Checked before the first change as well: every ID that a batch names exists, a node has the properties it is given (for a new node, where a live node of its kind showed it), only frames, components and sections get `children`, sizes are above 0, `index` comes with `parentId`, ranges are in order, no node is combined twice, and the options of reads.
+- The `refs` of a failed batch name only what still exists.
 - `"atomic": true` on a command: when it fails, the plugin takes back what ran with Figma's undo, compares the document with its state before, and answers `rolledBack: true`, or `rolledBack: false` with `leftovers`. Off by default, because a layer that someone is dragging at the moment of the rollback snaps back.
 - Images travel as base64 `data`; `image.create` no longer takes `bytes`. In a command for `run`, `file` names a local PNG, JPEG, GIF or SVG, in `image.create`, `svg.create` and IMAGE paints. Any other content is refused and nothing is sent.
-- `export` writes PNG, JPG, SVG or PDF by the file extension, with `--scale` or `--max`. `preview` saves a PNG of at most 1568 px. `image` and the `image.get` operation return the original of an image fill. `handoff` takes `--assets` and `--max-nodes`, and saves a preview of at most 1568 px, with a warning, when the full one is over the size limit. A relative path is printed as it was given.
-- `colors` lists the colours of a node with their uses, variables, styles and how many uses are unbound. `palette` gives the main colours of a PNG, JPEG, GIF or node and, with `--points`, the exact colour at a place.
+- `export` writes PNG, JPG, SVG or PDF by the file extension, with `--scale` or `--max`. `preview` saves a PNG of at most 1568 px. `image` and the `image.get` operation return the original of an image fill; bytes that are no PNG, JPEG or GIF are saved with `.bin` added to the name. `handoff` takes `--assets` and `--max-nodes`, and saves a preview of at most 1568 px, with a warning, when the full one is over the size limit. A relative path is printed as it was given.
+- `colors` lists the colours of a node with their uses, variables, styles and how many uses are unbound, and says with `more` how many nodes it did not list. With `hex`, on the command line `--hex`, it lists every node of one colour, up to 500. `palette` gives the main colours of a PNG, JPEG, GIF or node and, with `--points`, the exact colour at a place.
 - One image and all images of one answer may hold 5,000,000 bytes (1,500,000 per image before), and a whole answer 8,000,000; a command stops at the operation that crosses a limit. Only the latest answer over 1 MB stays available to `result`.
 - New node kinds `POLYGON` and `STAR`, and new properties `vectorPaths`, `cornerSmoothing`, `arcData`, `pointCount`, `innerRadius`, `strokeMiterLimit`, `overflowDirection`, `counterAxisAlignContent`, `exportSettings` and, on components, `description`. `vectorPaths` is read only with `--fields`; `--raw` and `handoff` name the others when they are set.
 - `component.instance` takes a component set, with `variant` to pick by property values. New: `instance.swap`, `instance.detach`, `component.property.update` and `component.property.delete`.
@@ -43,11 +46,12 @@ What the CLI prints for the same document, line end included, on the fake that i
 | --- | ---: | ---: | ---: |
 | Starter batch, request (24, now 20 operations) | 7,041 | 6,006 | 6,100 |
 | Starter batch, answer | 21,542 | 1,287 | 1,723 |
-| Starter batch, answer when it was taken back | | 128 | 400 |
+| Starter batch, answer when it was taken back | | 119 | 400 |
 | `get` of the screen, depth 2 (16 nodes) | 25,049 | 4,437 | 4,880 |
 | `get` of the screen, per node | 1,566 | 277 | 305 |
 | `tree` of the screen, per node (18 nodes, 1,138 bytes) | | 63 | 120 |
-| `colors` of the screen (6 colours) | | 662 | 728 |
+| `colors` of the screen (6 colours) | | 671 | 728 |
+| `colors` of the screen for one colour, with all its nodes | | 207 | 228 |
 | `palette` of a picture with 6 colours | | 197 | 216 |
 | `export` of a 49,081-byte picture, on the wire | 171,400 | 65,543 | 68,913 |
 

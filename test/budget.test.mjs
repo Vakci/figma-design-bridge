@@ -36,7 +36,7 @@ test('the skill: at most 8 KB', () => { within('skill', bytes(readFileSync(path(
 test('the starter batch itself, written without indentation', () => { within('request', bytes(JSON.stringify(starter)), 6100); });
 
 test('the answer to a starter batch that was taken back: at most 400 bytes', async t => {
-  const { run } = loadPlugin(createFake()), commands = [...starter.commands.slice(0, -1), { op: 'selection.set', nodeIds: ['1:9999'] }];
+  const { run } = loadPlugin(createFake()), commands = [...starter.commands.slice(0, -1), { op: 'page.set', nodeId: '0:0' }];
   const result = await run({ ...starter, atomic: true, commands });
   assert.equal(result.rolledBack, true); assert.equal(result.failedIndex, commands.length - 1);
   t.diagnostic(bytes(JSON.stringify(result)) + ' bytes'); within('answer', bytes(JSON.stringify(result)), 400);
@@ -57,7 +57,14 @@ test('tree of the starter screen: at most 120 bytes per node', async t => {
 
 test('colors of the starter screen', async t => {
   const out = await printed(t, fromRaw(screen, { handoff }), 'colors', screen.id);
-  within('colors', bytes(out), 728);
+  t.diagnostic(bytes(out) + ' bytes'); within('colors', bytes(out), 728);
+});
+
+test('colors of the starter screen, one of them with all its nodes', async t => {
+  const { colors } = JSON.parse(await printed(t, fromRaw(screen, { handoff }), 'colors', screen.id)), cut = colors.find(item => item.more);
+  const out = await printed(t, fromRaw(screen, { handoff }), 'colors', screen.id, '--hex', cut.hex);
+  assert.equal(JSON.parse(out).colors[0].nodes.length, 3 + cut.more);
+  t.diagnostic(bytes(out) + ' bytes'); within('colors --hex', bytes(out), 228);
 });
 
 test('palette of a picture with six colours', async t => {

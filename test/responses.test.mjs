@@ -47,7 +47,7 @@ test('a batch returns refs and short results; a failed one lists the short resul
   const done = await plugin.run({ op: 'batch', commands: [create('a'), { ...create('b'), return: 'node' }] });
   assert.deepEqual(Object.keys(done).sort(), ['data', 'ok', 'refs']);
   assert.deepEqual(done.data[0], { id: done.refs.a }); assert.equal(done.data[1].type, 'FRAME');
-  const failed = await plugin.run({ op: 'batch', commands: [create('a'), create('b'), { op: 'node.update', nodeId: '9:9' }] });
+  const failed = await plugin.run({ op: 'batch', commands: [create('a'), create('b'), { op: 'page.set', nodeId: '0:0' }] });
   assert.equal(failed.ok, false); assert.equal(failed.failedIndex, 2);
   assert.deepEqual(failed.completed, [{ id: failed.refs.a }, { id: failed.refs.b }]);
 });

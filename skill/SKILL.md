@@ -5,7 +5,7 @@ description: Create, edit, inspect and export native Figma designs through the l
 
 # Design Bridge
 
-You send JSON to a plugin in the user's open Figma document, with Figma Plugin API property names. This covers mechanics; design decisions come from the project's guidelines or any design skill the user has.
+You send JSON to a plugin in the user's open Figma document, with Figma Plugin API property names. This covers mechanics; for design decisions use the project's guidelines or a design skill.
 
 ## Rules
 
@@ -18,7 +18,7 @@ You send JSON to a plugin in the user's open Figma document, with Figma Plugin A
 
 ## Connect
 
-1. Run `design-bridge start` as a background task (exits 0 if it already runs). The user runs the Design Bridge plugin in Figma; `design-bridge status --wait` returns once it connects (60 s).
+1. Run `design-bridge start` in the background (exits 0 if it already runs). The user runs the Design Bridge plugin in Figma; `design-bridge status --wait` returns once it connects (60 s).
 2. Check that its `document` is the one the user means, then run every command below as `design-bridge <command> --target <code>`.
 
 `TARGET_CHANGED`: another document or plugin run is connected, nothing was sent; back to `status`. `pending`: resolve it first; `note` says what to ask the user. `connected: false`: the user runs the plugin or clicks "Use this document".
@@ -28,7 +28,7 @@ You send JSON to a plugin in the user's open Figma document, with Figma Plugin A
 - `tree [id] --depth 1`: the open page or a node
 - `find Button --type INSTANCE --in <id>`: or `--text`, `--component <id>`; in `0:0`: all pages
 - `get <id> --fields width,itemSpacing`
-- `colors <id>`; `palette <id|file>` for a raster picture
+- `colors <id>`; `--hex E4572E`: every node with it; `palette <id|file>` for a raster picture
 - `document` (pages; no target), `selection`, `styles [name]`, `variables [name]`, `fonts <name>`
 
 `design-bridge help` has all options. In a batch: `{"op":"get","nodeId":"<id>","depth":0}`; `styles`, `variables`, `fonts` take `query`.
@@ -99,9 +99,9 @@ Defaults:
 
 ## When a batch fails
 
-At most 200 operations and 500 new nodes, checked first: on `mayHaveChanges: false` fix `field` and resend. A later failure keeps what ran (`completed`, `refs`): inspect, then send the rest.
+At most 200 operations and 500 new nodes, checked first; an unknown field is refused. On `mayHaveChanges: false` fix `field` and resend. A later failure keeps what ran (`completed`, `refs`): inspect, then send the rest.
 
-Ask for `"atomic": true` when a failed batch must leave nothing behind; Figma's undo takes it back:
+Add `"atomic": true` when a failed batch must leave nothing behind:
 
 - `rolledBack: true`: the document is as before; fix and resend the whole batch.
 - `rolledBack: false`, mostly after the user clicked or edited while it ran: inspect first. `leftovers` lists what stayed and may be empty; move `changed` nodes out of a `created` one before deleting it.
@@ -111,4 +111,4 @@ Ask for `"atomic": true` when a failed batch must leave nothing behind; Figma's 
 
 Before calling a design finished, read back what changed and look at `preview <id> look.png`: wrapping, clipping, sizes.
 
-`export <id> <file>` writes .png, .jpg, .svg or .pdf; `image <id> <file>` an image fill's original; `handoff <id> <new-directory>` data to write frontend code from.
+`export <id> <file>` writes .png, .jpg, .svg or .pdf; `image <id> <file>` an image fill's original; `handoff <id> <new-directory>` data for frontend code.

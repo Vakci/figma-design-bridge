@@ -24,8 +24,8 @@ const COMMANDS = {
   find: ['[name] [--type T] [--text s] [--component id] [--in id] [--limit n]', 'nodes by part of name or text'],
   get: ['<id> [--depth n] [--fields a,b] [--raw]', 'properties, depth 2; --fields: only those, depth 0'],
   selection: ['', 'the selected nodes'],
-  colors: ['<id>', 'colors in a node: uses, variables, styles, unbound'],
-  palette: ['<id|file> [--count n] [--points x,y;x,y]', 'main colors of a node or picture; --points: exact colors at x%,y%'],
+  colors: ['<id> [--hex RRGGBB]', 'colors of a node, their uses; --hex: all nodes of one'],
+  palette: ['<id|file> [--count n] [--points x,y;x,y]', 'main colors; --points: exact colors at x%,y%'],
   styles: ['[name]', 'local styles'],
   variables: ['[name]', 'local variables'],
   fonts: ['<name>', 'font families'],
@@ -76,6 +76,7 @@ function parse(action, args) {
     if (!values.points.every(point => point.length === 2 && point.every(value => /^\d+(\.\d+)?$/.test(value)))) refuse('--points takes x,y;x,y in percent');
     values.points = values.points.map(point => point.map(Number));
   }
+  if (values.hex !== undefined) values.hex = '#' + values.hex.replace(/^#/, ''); // Without quotes a shell takes # as the start of a comment.
   if (action === 'find' && positionals.length && values.name !== undefined) refuse('Give one name');
   return { values, positionals };
 }
@@ -128,7 +129,7 @@ async function installSkill({ claude, codex }, home) {
   return `Linked ${path} to ${skill}. Start a new conversation with your agent to use it.`;
 }
 
-async function dispatch(action, args, { dir, port, home, log, stdin }) {
+async function dispatch(action, args, { dir, port, home, log, report, stdin }) {
   if (action !== 'help' && !Object.hasOwn(COMMANDS, action)) throw new Error('Unknown command. Run design-bridge help');
   const { values: { target, pretty, wait, out, ...options }, positionals: [first, second] } = parse(action, args);
   const print = value => log(JSON.stringify(value, null, pretty ? 2 : 0));
@@ -202,8 +203,10 @@ async function dispatch(action, args, { dir, port, home, log, stdin }) {
     case 'image': {
       const { data } = await read({ op: 'image.get', nodeId: first }), bytes = Buffer.from(data, 'base64');
       // The type is known only now, and a JPEG called .png misleads the next program.
-      const type = imageType(bytes), named = !type || extname(second).toLowerCase().replace('jpeg', 'jpg') === '.' + type;
-      log(await save(named ? second : `${second}.${type}`, bytes));
+      const type = imageType(bytes), ending = '.' + (type || 'bin'), named = extname(second).toLowerCase().replace('jpeg', 'jpg') === ending;
+      const saved = await save(named ? second : second + ending, bytes);
+      log(saved);
+      if (!type) report(saved + ' is not a PNG, JPEG or GIF; it holds the bytes as Figma gave them');
       return 0;
     }
     case 'handoff': {
@@ -243,7 +246,7 @@ async function save(path, content) {
 
 /** Resolves to the exit code. */
 export async function main([action = 'help', ...args], { dir = fileURLToPath(new URL('./.bridge/', import.meta.url)), port, home = homedir(), stdin = process.stdin, log = console.log, error: report = console.error } = {}) {
-  try { return await dispatch(action, args, { dir, port, home, log, stdin }); }
+  try { return await dispatch(action, args, { dir, port, home, log, report, stdin }); }
   catch (error) {
     report((error.code === 'ENOENT' ? 'File not found: ' + error.path : error.message).replace(/\s*[\r\n]\s*/g, ' '));
     return 1;

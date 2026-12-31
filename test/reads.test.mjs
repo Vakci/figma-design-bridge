@@ -69,7 +69,7 @@ test('tree starts at the current page, which has no size, and checks its limits'
   figma.createFrame().name = 'Home';
   const { tree, nodes } = await read({ op: 'tree' });
   assert.match(tree, /^0:1 PAGE "Page 1"\n {2}\S+ FRAME "Home" 100×100$/); assert.equal(nodes, 2);
-  for (const bad of [{ depth: 21 }, { depth: -1 }, { maxNodes: 0 }, { maxNodes: 2001 }, { depth: 1.5 }]) assert.match((await run({ op: 'tree', ...bad })).error, /must be/);
+  for (const bad of [{ depth: 21 }, { depth: -1 }, { maxNodes: 0 }, { maxNodes: 2001 }, { depth: 1.5 }]) assert.match((await run({ op: 'tree', ...bad })).error, /needs a whole number/);
 });
 
 test('names and text from the document cannot break a line or fill the answer', async () => {
@@ -133,13 +133,13 @@ test('find says when its limit left matches out, and only then', async () => {
   const byDefault = await read({ op: 'find', type: 'RECTANGLE' });
   assert.equal(byDefault.matches.length, 50); assert.equal(byDefault.truncated, true);
   assert.equal((await read({ op: 'find', type: 'RECTANGLE', limit: 51 })).truncated, false);
-  for (const limit of [0, 501, 'x']) assert.match((await run({ op: 'find', type: 'RECTANGLE', limit })).error, /limit must be 1–500/);
+  for (const limit of [0, 501, 'x']) assert.match((await run({ op: 'find', type: 'RECTANGLE', limit })).error, /limit: .*1–500/);
 });
 
 test('find refuses a search that cannot mean anything', async () => {
   const { figma, run } = empty(), box = figma.createRectangle();
   assert.match((await run({ op: 'find' })).error, /name, type, text or component/);
-  assert.match((await run({ op: 'find', name: '' })).error, /name must be/);
+  assert.match((await run({ op: 'find', name: '' })).error, /name: .*nonempty/);
   assert.match((await run({ op: 'find', component: box.id })).error, /component must be/);
   assert.match((await run({ op: 'find', in: box.id, name: 'x' })).error, /no children/);
 });

@@ -82,7 +82,7 @@ test('plugin validates operations, cleans failed creations, resolves batch refs 
   assert.equal(page.children.length, count, 'same command ID cannot create twice');
   result = await run('bad', { op: 'node.create', kind: 'RECTANGLE', props: { id: 'overwritten' } });
   assert.equal(result.ok, false); assert.equal(page.children.length, count, 'invalid creation is cleaned up');
-  result = await run('partial', { op: 'batch', commands: [ { op: 'node.create', kind: 'RECTANGLE' }, { op: 'node.update', nodeId: '9:9', props: { x: 8 } } ] });
+  result = await run('partial', { op: 'batch', commands: [ { op: 'node.create', kind: 'RECTANGLE' }, { op: 'page.set', nodeId: '0:0' } ] });
   assert.equal(result.ok, false); assert.equal(result.failedIndex, 1); assert.equal(result.completed.length, 1); assert.equal(result.mayHaveChanges, true);
   // Hex COLOR variables and non-Error throws must both round-trip.
   const collection = (await run('collection', { op: 'collection.upsert', name: 'Tokens' })).data;

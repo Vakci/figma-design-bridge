@@ -81,10 +81,10 @@ test('export gives base64 in each format', async () => {
   await read({ op: 'export', nodeId: id, scale: 2 });
   const scale = value => ({ type: 'SCALE', value });
   assert.deepEqual(settings, [{ format: 'PNG', constraint: scale(1) }, { format: 'JPG', constraint: scale(1) }, { format: 'SVG' }, { format: 'PDF' }, { format: 'PNG', constraint: scale(2) }]);
-  await refused({ op: 'export', nodeId: id, format: 'GIF' }, /PNG, JPG, SVG or PDF/);
+  await refused({ op: 'export', nodeId: id, format: 'GIF' }, /PNG, JPG, SVG, PDF/);
   await refused({ op: 'export', nodeId: id, scale: 5 }, /0\.1–4/); await refused({ op: 'export', nodeId: id, max: 0 }, /max/);
-  await refused({ op: 'export', nodeId: id, scale: 1, max: 100 }, /scale or max/);
-  await refused({ op: 'export', nodeId: id, format: 'SVG', max: 100 }, /PNG and JPG/);
+  await refused({ op: 'export', nodeId: id, scale: 1, max: 100 }, /max: .*left out when scale/);
+  await refused({ op: 'export', nodeId: id, format: 'SVG', max: 100 }, /max: .*left out for SVG/);
 });
 
 test('max limits the longer side and never enlarges', async () => {
@@ -138,7 +138,7 @@ test('image.get names what is not there', async () => {
   node.fills = [...node.fills, { type: 'IMAGE', scaleMode: 'FILL', imageHash: image.hash }, { type: 'IMAGE', scaleMode: 'FILL', imageHash: 'abc' }];
   assert.equal((await read({ op: 'image.get', nodeId: node.id })).hash, image.hash);
   assert.equal((await read({ op: 'image.get', nodeId: node.id, index: 1 })).hash, image.hash);
-  await refused({ op: 'image.get', nodeId: node.id, index: 0 }, /fills\[0\].*not an image/); await refused({ op: 'image.get', nodeId: node.id, index: -1 }, /fills\[-1\]/);
+  await refused({ op: 'image.get', nodeId: node.id, index: 0 }, /fills\[0\].*not an image/); await refused({ op: 'image.get', nodeId: node.id, index: -1 }, /index: .*0 or more/);
   await refused({ op: 'image.get', nodeId: node.id, index: 2 }, /not available/);
 });
 
@@ -270,6 +270,16 @@ test('image saves the original under its true extension', async t => {
   assert.equal(readdirSync(dir).length, 6);
   const none = await cli(['image', '0:1', join(dir, 'x.png'), ...target]);
   assert.equal(none.code, 1); assert.match(none.err, /no image fill/);
+});
+
+test('image names bytes that it does not know .bin, and says so', async t => {
+  const { cli, dir, figma, read } = await openLive(t), { id } = await read({ op: 'image.create', data: base64(png()) }), webp = Buffer.from('RIFF0000WEBPVP8 ');
+  figma.getImageByHash = () => ({ getBytesAsync: async () => Uint8Array.from(webp) });
+  for (const [name, saved] of [['a.png', 'a.png.bin'], ['b', 'b.bin'], ['c.bin', 'c.bin']]) {
+    const { code, out, err } = await cli(['image', id, join(dir, name), ...target]);
+    assert.equal(code, 0, err); assert.equal(out, join(dir, saved) + '\n'); assert.match(err, /not a PNG, JPEG or GIF/); assert.deepEqual(readFileSync(join(dir, saved)), webp);
+  }
+  assert.deepEqual(readdirSync(dir).sort(), ['a.png.bin', 'b.bin', 'c.bin']);
 });
 
 test('handoff --assets saves each picture once and says which it could not', async t => {
