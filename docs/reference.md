@@ -35,9 +35,9 @@ design-bridge start
 
 The import is needed once. From then on the easiest way to begin is to tell your agent, once it has [the skill](#the-skill), to start Design Bridge. It runs the service in the background, and you run the plugin in the file you want to work on. The other way is `design-bridge start` in a terminal.
 
-While the plugin runs, its window is a title bar at the bottom of the canvas, left of Figma's toolbar; you can drag it anywhere. It opens into a panel only when something needs you, or when one command has run for a minute, and shrinks again when that is over. To stop the plugin, close that window or close the file.
+While the plugin runs, its window is a title bar at the bottom of the canvas: left of Figma's toolbar, or in the lower left corner above it when Figma's window is too narrow for both. You can drag it anywhere. It opens into a panel only when something needs you, or when one command has run for a minute, and shrinks again when that is over. To stop the plugin, close that window or close the file.
 
-The service stops by itself 3 minutes after the plugin has stopped, or after 10 minutes if no plugin ever connected, so nothing is left running. Each command that reaches the service starts that time again, and a command that Figma has not answered keeps the service up for at most an hour.
+The service stops by itself 3 minutes after the plugin has stopped, or after 10 minutes if no plugin ever connected, so nothing is left running. Each request with the key starts that time again, so a panel that waits for its turn or an agent that keeps asking keeps the service up. A command that Figma has not answered holds it for an hour at most. What the service kept of finished commands is gone when it stops.
 
 ### First commands
 
@@ -99,7 +99,7 @@ A command can create, change and delete layers, styles and variables, but it can
 ## Limits
 
 - One connected document and one command at a time. The plugin works on the page that is open when the command starts, unless the command names a node elsewhere or opens another page. If you change pages meanwhile, new layers still go to the first one.
-- A batch holds up to 200 operations and 500 new nodes. A picture may have 5 MB, an SVG 1 MB, and a whole answer 8 MB.
+- A batch holds up to 200 operations and 500 nodes made by `node.create` and `image.create`; what a clone copies is not counted. A picture may have 5 MB, an SVG 1 MB, and a whole answer 8 MB.
 - A free Figma account is enough. More than one variable mode needs a paid plan, and that part has not been tried on one.
 - Not possible: prototype interactions, publishing a library, FigJam and Slides, or sending changes in code back to Figma.
 - `palette` counts the pixels of a small copy of the picture. A JPEG with thin text gives several near-whites, text that covers under 1% of the picture is missing, and four or more small flat tones between two larger colors can be taken for a soft edge. For vector artwork use `colors`, which is exact. A harmony needs a color that is not too pale, too dark or too grey, in the picture or as `base`; a picture without one gives a warning.
@@ -148,7 +148,7 @@ You do not need this part to work with an agent; the skill has a shorter form of
 - `file` is a path relative to the command file. It works in `image.create`, `svg.create`, `palette` and image paints.
 - `"atomic": true` beside `op` takes a failed batch back, as described [above](#when-a-batch-fails).
 
-An operation that changes the document answers `{ "id": … }`, plus what is named below. With `"return": "node"` it answers with the node. The answer to a batch is `{ ok, data, refs }`, with one entry in `data` per operation; a failed one is `{ ok: false, error, failedIndex, field?, completed, refs, mayHaveChanges }`.
+An operation that changes the document answers `{ "id": … }`, plus what is named below. With `"return": "node"` it answers with the node. The answer to a batch is `{ ok, data, refs }`, with one entry in `data` per operation; a failed one is `{ ok: false, error, failedIndex, field?, completed?, refs?, mayHaveChanges }`, with `completed` and `refs` only when something ran.
 
 **Reading**
 

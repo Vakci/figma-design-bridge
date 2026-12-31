@@ -30,7 +30,7 @@ Alternatively, just point your coding agent to this repo and ask it to install i
 
 **2. Start it.** Open a new conversation with your agent and say: **Start Design Bridge.**
 
-**3. Open the plugin in Figma.** The first time, import it: in the Figma desktop app open a design file, choose **Plugins → Development → Import plugin from manifest…** and pick `manifest.json` in the folder from step 1. Then run **Plugins → Development → Design Bridge**. A small **Design Bridge** window appears next to Figma's toolbar. It opens into a panel only when something needs you.
+**3. Open the plugin in Figma.** The first time, import it: in the Figma desktop app open a design file, choose **Plugins → Development → Import plugin from manifest…** and pick `manifest.json` in the folder from step 1. Then run **Plugins → Development → Design Bridge**. A small **Design Bridge** window appears at the bottom of the canvas. It opens into a panel only when something needs you.
 
 **4. Ask for what you want.** For example:
 

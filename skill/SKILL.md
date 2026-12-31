@@ -18,7 +18,7 @@ You send JSON to a plugin in the user's open Figma document, with Plugin API pro
 
 ## Connect
 
-1. Run `design-bridge start` in the background (exits 0 if it already runs). It stops by itself after 3 minutes without a panel; restart it the same way. The user runs the plugin in Figma; `design-bridge status --wait` returns once it connects (60 s).
+1. Run `design-bridge start` in the background (exits 0 if it already runs). It stops 3 min after the last panel (10 if none came); restart the same way. The user runs the plugin in Figma; `design-bridge status --wait` returns once it connects (60 s).
 2. Check that `document` is the one the user means; run the commands below as `design-bridge <command> --target <code>`.
 
 `TARGET_CHANGED`: another document or plugin run is connected, nothing was sent; back to `status`. `pending`: resolve it first; `note` says what to ask. `connected: false`: the user runs the plugin or clicks "Use this document".

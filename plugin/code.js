@@ -1788,20 +1788,19 @@ function moveTo(place) {
   const area = canvasArea();
   figma.ui.reposition(area.x + place.x / area.zoom, area.y + place.y / area.zoom);
 }
-let home = null; // Where the small window stood when it grew into the panel.
+let opened = false, home = null; // home: where the small window stood when it grew into the panel.
 function setPanel(open) {
-  if (open && !home) {
-    home = placeNow();
-    figma.ui.resize(PANEL.width, PANEL.height);
-    moveTo(inside({ x: home.x, y: home.y - PANEL.height }, PANEL)); // It grows upwards.
-  } else if (!open && home) {
-    figma.ui.resize(SMALL.width, SMALL.height);
-    moveTo(inside(home, SMALL)); // Figma's window may have become smaller meanwhile.
-    home = null;
-  }
+  if (open === opened) return;
+  opened = open;
+  figma.ui.resize(open ? PANEL.width : SMALL.width, open ? PANEL.height : SMALL.height);
+  try { // The size is what the user needs; the place is a convenience.
+    if (open) { home = null; home = placeNow(); moveTo(inside({ x: home.x, y: home.y - PANEL.height }, PANEL)); } // It grows upwards.
+    else if (home) moveTo(inside(home, SMALL)); // Figma's window may have become smaller meanwhile.
+  } catch (error) { /* Figma could not say or set the place: the window stays where it is. */ }
 }
 figma.showUI(__uiFiles__.main, { width: SMALL.width, height: SMALL.height, themeColors: true });
-moveTo(startPlace()); // Every time: Figma did not bring the window back to where it had been dragged.
+try { moveTo(startPlace()); } // Every time: Figma did not bring the window back to where it had been dragged.
+catch (error) { /* The plugin runs wherever Figma put the window. */ }
 // 0.2.0 kept the connection key here.
 figma.clientStorage.deleteAsync('design-bridge-token').catch(() => { /* Nothing to delete, or storage is unavailable. */ });
 // The bridge writes the key to the file that manifest.json lists as ui.key. Anything else in it is never sent on.

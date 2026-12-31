@@ -198,6 +198,22 @@ test('a check more than 30 s late starts the wait again; one that is 30 s late d
   });
 });
 
+test('an hour that the clock jumped, forwards or back, is neither taken from the hour of an unanswered command nor added to it', async t => {
+  for (const jump of [HOUR, -HOUR]) await t.test(jump / MINUTE + ' min', async t => {
+    const bridge = await setup(t, { commandTimeout: 50 });
+    await bridge.connect();
+    const command = bridge.command();
+    await bridge.next();
+    assert.equal((await command).code, 504);
+    pass(t, 10 * MINUTE);
+    const now = Date.now; // The clock is set while the checks go on; setTime would hold the mocked checks back until the clock caught up.
+    Date.now = () => now() + jump;
+    pass(t, 50 * MINUTE - SECOND);
+    assert.ok(bridge.up());
+    bridge.waits(3 * MINUTE + SECOND);
+  });
+});
+
 test('start ends by itself without a word about the key, frees the port and leaves the key files as they were', async t => {
   holdClock(t);
   const dir = folder(t), lines = [], token = randomBytes(32).toString('hex');
@@ -205,7 +221,7 @@ test('start ends by itself without a word about the key, frees the port and leav
   const files = () => ['session.json', 'key.html'].map(name => readFileSync(join(dir, name))), before = files();
   const server = await start({ dir, port: 0, log: line => lines.push(line) }), { port } = server.address(), closed = once(server, 'close');
   t.after(() => stop(server));
-  assert.match(lines.at(-1), /stops by itself 3 minutes after the plugin is stopped or its file is closed\./);
+  assert.match(lines.at(-1), /stops by itself 3 minutes after the plugin is stopped or its file is closed, or after 10 minutes if the plugin is never run\./);
   const up = lines.length;
   pass(t, 10 * MINUTE - SECOND);
   assert.ok(server.listening);

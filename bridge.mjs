@@ -83,8 +83,9 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
     let last = Date.now();
     idleSince = last;
     const timer = setInterval(() => {
-      const now = Date.now(), late = Math.abs(now - last - every) > 30000; // The computer slept: the panel needs a moment to poll again.
+      const now = Date.now(), gap = now - last - every, late = Math.abs(gap) > 30000; // The computer slept or its clock was set: the panel needs a moment to poll again.
       last = now;
+      if (late) { if (job) job.since += gap; if (client) client.seen += gap; } // That time is neither the command's nor the panel's.
       if (active() || rotating || (job && now - job.since < idle.command)) { idleSince = null; return; }
       if (idleSince === null || late) idleSince = now;
       const wait = met ? idle.panel : idle.first;
@@ -260,6 +261,6 @@ export async function start({ dir, port = 3847, log = console.log, idle = IDLE }
   log(`Design Bridge is listening on http://127.0.0.1:${server.address().port}`);
   log(created ? 'A new key was created. Run the Design Bridge plugin in Figma; if it is already open, run it again.' : 'Run the Design Bridge plugin in Figma. It connects by itself.');
   log('Keep this process running. Stop with Ctrl+C.');
-  log(`It stops by itself ${idle.panel / MINUTE} minutes after the plugin is stopped or its file is closed.`);
+  log(`It stops by itself ${idle.panel / MINUTE} minutes after the plugin is stopped or its file is closed, or after ${idle.first / MINUTE} minutes if the plugin is never run.`);
   return server;
 }

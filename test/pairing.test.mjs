@@ -1060,6 +1060,14 @@ test('near the right and the top edge the panel opens inside the canvas area, an
   await set(false); is(SMALL, 1371, -114);
 });
 
+test('a window that cannot be placed does not stop the plugin or keep the panel closed', async () => {
+  const fake = createFake();
+  fake.figma.viewport.bounds = null; // Placing reads it and fails.
+  loadPlugin(fake);
+  assert.equal(typeof fake.figma.ui.onmessage, 'function');
+  for (const [open, height] of [[true, 460], [false, 0]]) { await fake.ui.send({ type: 'panel', open }); assert.equal(fake.ui.window.height, height); }
+});
+
 test('when the canvas area became lower meanwhile, the panel and then the small window stay inside it', async () => {
   const { fake, set, is } = openWindow(-389, -214, 1979, 1353);
   fake.figma.viewport.bounds = { x: -389, y: -214, width: 1979, height: 700 };
