@@ -20,10 +20,10 @@ function svgText(bytes) {
 }
 
 /**
- * Reads only what Figma can place. Untrusted text in a document can lead an agent to name any file here, and
+ * Reads only what Figma can place, also for palette. Untrusted text in a document can lead an agent to name any file here, and
  * a design is shared: without the content check, `file` would copy the connection key into it.
  */
-async function load(file, baseDir, svg) {
+async function load(file, baseDir, svg, op) {
   if (typeof file !== 'string') throw new Error('file must be a path in quotes; nothing was sent');
   const path = resolve(baseDir, file), { root } = parse(path), refuse = why => { throw new Error(`${path} ${why}; nothing was sent`); };
   // Opening \\server\share would log in to a server that the document chose.
@@ -32,7 +32,9 @@ async function load(file, baseDir, svg) {
   if (!info.isFile()) refuse('is not a file');
   if (info.size > MAX_FILE) refuse(`has ${info.size} bytes, and the limit is ${MAX_FILE}`);
   const bytes = await readFile(path);
-  if (!svg) return imageType(bytes) ? bytes.toString('base64') : refuse('is not a PNG, JPEG or GIF image');
+  if (!svg && imageType(bytes)) return bytes.toString('base64');
+  if (op === 'palette' && svgText(bytes) !== undefined) refuse('is an SVG, which states its colors exactly: place it with svg.create and run colors on that node');
+  if (!svg) refuse('is not a PNG, JPEG or GIF image');
   const text = svgText(bytes);
   if (text === undefined) refuse('is not an SVG file');
   if (text.length > MAX_SVG) refuse(`has ${text.length} characters, and the limit for an SVG is ${MAX_SVG}`);
@@ -49,10 +51,10 @@ export async function inlineFiles(command, baseDir) {
       for (const item of value) items.push(await inline(item));
       return items;
     }
-    const result = {}, svg = value.op === 'svg.create', reads = 'file' in value && (svg || value.op === 'image.create' || value.type === 'IMAGE');
+    const result = {}, svg = value.op === 'svg.create', reads = 'file' in value && (svg || ['image.create', 'palette'].includes(value.op) || value.type === 'IMAGE');
     for (const key of Object.keys(value)) if (!reads || key !== 'file') result[key] = await inline(value[key]);
     if (reads) {
-      const content = await load(value.file, baseDir, svg);
+      const content = await load(value.file, baseDir, svg, value.op);
       checkSize(size += content.length); // Before the next file is read.
       result[svg ? 'svg' : 'data'] = content;
     }

@@ -161,6 +161,6 @@ test('status names a pending command and, once its plugin is gone, what to ask t
 
 test('help names every command, and only those', async t => {
   const { cli } = await echo(t), { out, code } = await cli(['help']);
-  assert.equal(code, 0); assert.ok(Buffer.byteLength(out) <= 1280, Buffer.byteLength(out) + ' bytes');
-  assert.deepEqual(out.match(/^[a-z]+(?=[ :])/gm).sort(), ['document', 'export', 'find', 'fonts', 'get', 'handoff', 'image', 'preview', 'result', 'rotate', 'run', 'selection', 'start', 'status', 'styles', 'tree', 'variables']);
+  assert.equal(code, 0); assert.ok(Buffer.byteLength(out) <= 1480, Buffer.byteLength(out) + ' bytes');
+  assert.deepEqual(out.match(/^[a-z]+(?=[ :])/gm).sort(), ['colors', 'document', 'export', 'find', 'fonts', 'get', 'handoff', 'image', 'palette', 'preview', 'result', 'rotate', 'run', 'selection', 'start', 'status', 'styles', 'tree', 'variables']);
 });

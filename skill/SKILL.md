@@ -31,6 +31,7 @@ design-bridge run change.json
 
 - `tree` outlines the current page or a node: `--depth` 3 (max 20), max 300 nodes. `1:36 INSTANCE "Button" 193×53 H gap8 →"Button/Style=Secondary" (+1)` is ID, type, name, size, Auto Layout direction and gap, main component (`→?`: unreadable), one child left out; then a TEXT's text, `hidden` if invisible.
 - `find` searches the current page or `--in` a node (`0:0`: all pages). Filters combine: part of the name or `--text`, any case, `--type`, `--component` (instances of that component or set ID). `--limit` 50 (max 500). `path` names the parents below `in`. Variants are named like `Style=Primary`: search a component by its set's name, without `--type`.
+- `colors <id>`: exact colors of a node's layers; `nodes` names `unbound` uses first. `palette <id|file>`: main colors of a raster picture or of a node as rendered; `--points "50,20;80,5"` reads exact spots in %. A vector logo: `svg.create`, then `colors`.
 - `styles` and `variables` take a part of the name; `fonts` requires a part of the family and gives max 100. No `scopes` means all.
 - Reads in a batch: `{"op":"get","nodeId":"1:36","depth":0,"fields":["width"]}`; `styles` takes `query`.
 - `truncated: true` or `(+N)`: incomplete; read deeper, narrow the search or raise the limit. `…` ends a cut text (40 characters) or name (80).

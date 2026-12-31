@@ -18,6 +18,7 @@
 - `"atomic": true` on a command: when it fails, the plugin takes back what ran with Figma's undo, compares the document with its state before, and answers `rolledBack: true`, or `rolledBack: false` with `leftovers`. Off by default until it has been checked in a live Figma.
 - Images travel as base64 `data`; `image.create` no longer takes `bytes`. In a command for `run`, `file` names a local PNG, JPEG, GIF or SVG, in `image.create`, `svg.create` and IMAGE paints. Any other content is refused and nothing is sent.
 - `export` writes PNG, JPG, SVG or PDF by the file extension, with `--scale` or `--max`. `preview` saves a PNG of at most 1568 px. `image` and the `image.get` operation return the original of an image fill. `handoff` takes `--assets` and `--max-nodes`.
+- `colors` lists the colours of a node with their uses, variables, styles and how many uses are unbound. `palette` gives the main colours of a PNG, JPEG, GIF or node and, with `--points`, the exact colour at a place.
 - One image and all images of one answer may hold 5,000,000 bytes (1,500,000 per image before). Only the latest answer over 1 MB stays available to `result`.
 - Fixed: writing below a page that was not opened, applying a text style whose font was not loaded, and setting the width of a line.
 - A property that Figma fails to read is named in the node's `warnings`.
@@ -37,6 +38,8 @@ What the CLI prints for the same document, line end included, on the fake that i
 | `get` of the screen, depth 2 (16 nodes) | 25,049 | 5,468 | 6,262 |
 | `get` of the screen, per node | 1,566 | 342 | 400 |
 | `tree` of the screen, per node (18 nodes, 1,138 bytes) | | 63 | 120 |
+| `colors` of the screen (6 colours) | | 662 | 728 |
+| `palette` of a picture with 6 colours | | 197 | 216 |
 | `export` of a 49,081-byte picture, on the wire | 171,400 | 65,543 | 68,913 |
 
 ## 0.2.0

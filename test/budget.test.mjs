@@ -3,11 +3,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createFake, fromRaw, loadPlugin } from './fake-figma.mjs';
 import { openCli, TARGET } from './open-cli.mjs';
+import { openPanel, png } from './open-panel.mjs';
 
 const path = name => fileURLToPath(new URL(name, import.meta.url)), json = name => JSON.parse(readFileSync(path(name), 'utf8'));
 const screen = json('fixtures/starter-screen-raw.json'), handoff = json('fixtures/starter-handoff-0.2.0.json'), before = json('fixtures/starter-run-0.2.0.json');
@@ -50,6 +51,21 @@ test('tree of the starter screen: at most 120 bytes per node', async t => {
   const out = await printed(t, fromRaw(screen, { handoff }), 'tree', screen.id), nodes = out.trimEnd().split('\n').length;
   assert.equal(nodes, 18);
   within('tree per node', bytes(out) / nodes, 120);
+});
+
+test('colors of the starter screen', async t => {
+  const out = await printed(t, fromRaw(screen, { handoff }), 'colors', screen.id);
+  within('colors', bytes(out), 728);
+});
+
+test('palette of a picture with six colours', async t => {
+  const fake = createFake(), colors = [[244, 242, 236], [23, 33, 27], [228, 87, 46], [189, 251, 102], [122, 63, 242], [255, 200, 0]];
+  openPanel(fake);
+  const { cli, dir } = await openCli(t, loadPlugin(fake).run), path = join(dir, 'logo.png');
+  writeFileSync(path, png(10, colors.flatMap((color, i) => Array([40, 20, 15, 12, 8, 5][i]).fill(color))));
+  const { out } = await cli(['palette', path, '--target', TARGET]);
+  assert.equal(JSON.parse(out).colors.length, 6);
+  within('palette', bytes(out), 216);
 });
 
 test('an exported picture costs at most 1.4 bytes on the wire per byte, plus 200, and the CLI prints its path', async t => {

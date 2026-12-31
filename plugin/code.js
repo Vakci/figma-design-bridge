@@ -12,7 +12,7 @@ const STYLE_PROPS = {
 const STYLE_LABELS = { PAINT: 'Paint', TEXT: 'Text', EFFECT: 'Effect', GRID: 'Grid' };
 const MAX_BYTES = 5000000; // Of one image, and of all `data` in one answer: as base64 it has to fit the 8 MiB body of a request.
 const FACTORIES = { FRAME: 'createFrame', RECTANGLE: 'createRectangle', ELLIPSE: 'createEllipse', TEXT: 'createText', COMPONENT: 'createComponent', LINE: 'createLine', VECTOR: 'createVector', SECTION: 'createSection' };
-const READ_OPS = new Set(['context', 'document', 'selection', 'get', 'tree', 'find', 'styles', 'variables', 'fonts', 'export', 'image.get', 'handoff']);
+const READ_OPS = new Set(['context', 'document', 'selection', 'get', 'tree', 'find', 'colors', 'palette', 'styles', 'variables', 'fonts', 'export', 'image.get', 'handoff']);
 const ATOMIC_DEFAULT = false; // Whether a failed batch is taken back when the command does not say. A check in live Figma decides it.
 // What an atomic batch reads before it starts, to compare after an undo.
 const RECORD_LIMIT = 2000; // Nodes; an object with more below it than that is reported as unchecked.
@@ -53,7 +53,7 @@ const FIELDS = new Set([...NODE_INPUT, 'parentId', 'component', 'componentProper
 const MADE = { parentId: 'id?', props: 'props', ref: 'ref' }, COMBINED = Object.assign({ nodeIds: 1 }, MADE);
 const OPERATIONS = {
   context: {}, document: {}, selection: {}, styles: {}, variables: {}, fonts: { query: 'text' }, tree: { nodeId: 'id?' }, find: { in: 'id?', component: 'id?' },
-  get: { nodeId: 'id' }, export: { nodeId: 'id' }, 'image.get': { nodeId: 'id' }, handoff: { nodeId: 'id' },
+  get: { nodeId: 'id' }, colors: { nodeId: 'id' }, palette: { nodeId: 'id?', data: 'image|nodeId' }, export: { nodeId: 'id' }, 'image.get': { nodeId: 'id' }, handoff: { nodeId: 'id' },
   'node.create': { parentId: 'id?', ref: 'node' },
   'node.update': { nodeId: 'id', parentId: 'id?', props: 'props' },
   'node.delete': { nodeId: 'id', confirm: [true] },
@@ -130,11 +130,18 @@ function encoded(bytes, context) {
   assert(context.bytes <= MAX_BYTES, 'The answer would carry ' + context.bytes + ' bytes of images, over the limit of ' + MAX_BYTES + '. Export fewer nodes per command, or smaller ones: a smaller frame, a lower scale or max, or JPG');
   return figma.base64Encode(bytes);
 }
-/** The hash of a new image from base64. */
-function imageHash(data) {
+function imageBytes(data) {
   const bytes = figma.base64Decode(data);
   assert(bytes.length <= MAX_BYTES, 'The image has ' + bytes.length + ' bytes, over the limit of ' + MAX_BYTES);
-  return figma.createImage(bytes).hash;
+  return bytes;
+}
+/** The hash of a new image from base64. */
+function imageHash(data) { return figma.createImage(imageBytes(data)).hash; }
+/** The size for an export: as it is, or `max` pixels on the longer side when that is longer. */
+function fitting(target, max) {
+  // What gets exported is the rendered area: rotated, with shadows and with content outside the frame. Sections and hidden nodes have none.
+  const { width, height } = 'absoluteRenderBounds' in target && target.absoluteRenderBounds || target;
+  return Math.max(width, height) > max ? { type: width >= height ? 'WIDTH' : 'HEIGHT', value: max } : { type: 'SCALE', value: 1 };
 }
 /** A paint as Figma takes it. Accepts what compactPaint() returns, a bare variable ID or $ref, an image as `data`, and native paints. */
 async function nativePaint(value, context) {
@@ -378,6 +385,130 @@ async function find(command, context) {
     if (truncated) break;
   }
   return Object.assign({ matches, truncated }, warnings.length && { warnings });
+}
+/**
+ * The colours below a node, most used first, and what each use is bound to. Counts paints that are on, in hidden layers too.
+ * Not masks and not the parts of a boolean operation: Figma never paints with their colours.
+ */
+async function colorsOf(root, maxNodes) {
+  const found = new Map(), warnings = [], waiting = [root];
+  let scanned = 0;
+  const use = (code, role, nodeId, bindings, style) => {
+    if (!found.has(code)) found.set(code, { count: 0, roles: {}, variables: new Set(), styles: new Set(), unbound: 0, free: [], tied: [] });
+    const entry = found.get(code), variable = bindings && bindings.color;
+    entry.count++;
+    entry.roles[role] = (entry.roles[role] || 0) + 1;
+    if (variable) entry.variables.add(variable.id);
+    if (style) entry.styles.add(style);
+    if (!variable && !style) entry.unbound++;
+    (variable || style ? entry.tied : entry.free).push(nodeId);
+  };
+  const paints = (list, role, nodeId, style) => {
+    if (list === figma.mixed) { warnings.push(nodeId + ' fills: the parts of this node differ, and are not counted'); return; }
+    for (const paint of list || []) {
+      if (paint.visible === false) continue;
+      if (paint.type === 'SOLID') use(hex(paint.color, paint.opacity), role, nodeId, paint.boundVariables, style);
+      else for (const stop of paint.gradientStops || []) use(hex(stop.color), 'gradient', nodeId, stop.boundVariables, style);
+    }
+  };
+  while (waiting.length && scanned < maxNodes) {
+    const value = waiting.pop();
+    if (value !== root && value.isMask) continue;
+    scanned++;
+    try {
+      if (value.type === 'TEXT') for (const part of value.getStyledTextSegments(['fills', 'fillStyleId'])) paints(part.fills, 'text', value.id, part.fillStyleId);
+      else if ('fills' in value) paints(value.fills, 'fill', value.id, value.fillStyleId);
+      if ('strokes' in value) paints(value.strokes, 'stroke', value.id, value.strokeStyleId);
+      for (const effect of 'effects' in value ? value.effects : []) if (effect.color && effect.visible !== false) use(hex(effect.color), 'effect', value.id, effect.boundVariables, value.effectStyleId);
+    } catch (error) { warnings.push(value.id + ': ' + error.message); }
+    if (value.type === 'PAGE') await value.loadAsync();
+    const children = 'children' in value && value.type !== 'BOOLEAN_OPERATION' ? value.children : [];
+    for (let i = children.length - 1; i >= 0; i--) waiting.push(children[i]);
+  }
+  const all = [...found].sort((a, b) => b[1].count - a[1].count || (a[0] < b[0] ? -1 : 1));
+  const colors = all.slice(0, 50).map(([code, entry]) => Object.assign(
+    { hex: code, count: entry.count, roles: entry.roles },
+    entry.variables.size && { variables: [...entry.variables] }, entry.styles.size && { styles: [...entry.styles] },
+    { unbound: entry.unbound, nodes: [...new Set(entry.free.concat(entry.tied))].slice(0, 3) } // Unbound uses first: they are the ones to act on.
+  ));
+  return Object.assign({ colors }, all.length > colors.length && { more: all.length - colors.length }, { scanned, truncated: waiting.length > 0 }, warnings.length && { warnings });
+}
+const MIN_SHARE = 0.01; // Of the picture; a colour with less is not one of its main colours.
+/** Squared distance of two colours, as [r, g, b] of 0–255. */
+const apart = (a, b) => a.reduce((sum, value, i) => sum + (value - b[i]) * (value - b[i]), 0);
+/**
+ * Gives the pixels of soft edges back to the flat colours they lie between; without this the blends of an anti-aliased edge look like colours of their own.
+ * A blend is on the line between two larger colours, and either rare or one of several steps of about the same size: a flat grey between black and
+ * white stands out from the blends around it. A gradient is no edge, so more than a fifth of the picture on one line stays.
+ * Shades that nobody can tell from a larger colour, as JPEG makes them, go to it too.
+ */
+function joinEdges(colors, total) {
+  const flat = colors.filter(item => item.weight >= total * MIN_SHARE).slice(0, 12); // Each pair costs one pass over the colours.
+  flat.forEach((b, last) => flat.slice(0, last + 1).forEach(a => { // Also b with itself, for its shades.
+    const shades = a === b, along = b.rgb.map((value, i) => value - a.rgb[i]), length = apart(a.rgb, b.rgb), steps = [];
+    for (const item of colors) {
+      if (!item.weight || item === b || item.weight > b.weight || !shades && (item.weight === b.weight || item.weight >= total * 0.05)) continue;
+      const at = length && Math.min(1, Math.max(0, along.reduce((sum, value, i) => sum + value * (item.rgb[i] - a.rgb[i]), 0) / length));
+      if (apart(item.rgb, a.rgb.map((value, i) => value + at * along[i])) <= 12) steps.push({ item, end: at > 0.5 ? b : a }); // 2 per channel
+    }
+    const blends = steps.filter(({ item }) => shades || item.weight < total * MIN_SHARE || steps.filter(other => other.item.weight * 4 >= item.weight).length > 3);
+    if (!shades && blends.reduce((sum, { item }) => sum + item.weight, 0) > total / 5) return;
+    for (const { item, end } of blends) { end.weight += item.weight; item.weight = 0; }
+  }));
+}
+/**
+ * The main colours of a picture, largest first, by median cut. Each is a colour the picture has, never an average: it is there to be used as a brand colour.
+ * rgba: four bytes per pixel. A pixel counts by its opacity, so transparent ones do not count. The same bytes always give the same answer.
+ */
+function quantize(rgba, count) {
+  const weights = new Map();
+  let total = 0;
+  for (let i = 0; i < rgba.length; i += 4) {
+    if (!rgba[i + 3]) continue;
+    const key = rgba[i] * 65536 + rgba[i + 1] * 256 + rgba[i + 2];
+    weights.set(key, (weights.get(key) || 0) + rgba[i + 3]);
+    total += rgba[i + 3];
+  }
+  const order = (a, b) => b.weight - a.weight || a.key - b.key, large = item => item.weight > 0 && item.weight >= total * MIN_SHARE;
+  const colors = [...weights].map(([key, weight]) => ({ key, weight, rgb: [key >> 16, key >> 8 & 255, key & 255] })).sort(order);
+  joinEdges(colors, total);
+  const box = list => {
+    const spans = [0, 1, 2].map(i => { const values = list.map(item => item.rgb[i]); return Math.max(...values) - Math.min(...values); });
+    return { list, span: Math.max(...spans), channel: spans.indexOf(Math.max(...spans)), weight: list.reduce((sum, item) => sum + item.weight, 0) };
+  };
+  let boxes = [box(colors.filter(item => item.weight))].filter(large);
+  while (boxes.length < Math.min(count, 16)) {
+    const next = boxes.filter(item => item.list.length > 1).sort((a, b) => b.weight * b.span - a.weight * a.span)[0];
+    if (!next) break;
+    const { list, channel, weight } = next;
+    list.sort((a, b) => a.rgb[channel] - b.rgb[channel] || a.key - b.key);
+    let cut = 1, below = list[0].weight;
+    while (cut < list.length - 1 && below + list[cut].weight / 2 < weight / 2) below += list[cut++].weight;
+    boxes = boxes.filter(item => item !== next).concat([list.slice(0, cut), list.slice(cut)].map(box).filter(large));
+  }
+  // In a photo many colours are equally frequent; then the one nearest to the middle of its box stands for it.
+  const picks = boxes.map(({ list, weight }) => {
+    const middle = [0, 1, 2].map(i => list.reduce((sum, item) => sum + item.rgb[i] * item.weight, 0) / weight);
+    const { key, rgb } = list.slice().sort((a, b) => b.weight - a.weight || apart(a.rgb, middle) - apart(b.rgb, middle) || a.key - b.key)[0];
+    return { key, rgb, weight: 0 };
+  });
+  // A cut at the median can put half of a large colour with a small one, so the shares are counted by the nearest pick.
+  for (const { list } of boxes) for (const item of list) picks.reduce((best, pick) => apart(pick.rgb, item.rgb) < apart(best.rgb, item.rgb) ? pick : best).weight += item.weight;
+  return picks.filter(large).sort(order).map(({ key, weight }) => ({ hex: '#' + key.toString(16).padStart(6, '0').toUpperCase(), share: round(weight / total, 100) }));
+}
+let decoding = null, decodings = 0; // The one picture that the panel is decoding: { id, finish }.
+/** { width, height, rgba, points } of an image as base64: a copy of at most 64 px for rgba, and the exact pixel at each point. The sandbox cannot decode an image, the panel can. */
+function decode(data, points) {
+  return new Promise((resolve, reject) => {
+    const request = 'pixels-' + ++decodings;
+    const finish = message => {
+      clearTimeout(timer); decoding = null;
+      if (message.error) reject(new Error('The image could not be read: ' + message.error)); else resolve(message);
+    };
+    const timer = setTimeout(() => finish({ error: 'the plugin panel did not answer within 20 seconds. Try a smaller image, or run the plugin again' }), 20000);
+    decoding = { id: request, finish };
+    figma.ui.postMessage({ type: 'pixels', id: request, data, points });
+  });
 }
 /** One string per state, whatever order Figma gives the keys in. */
 const digest = value => JSON.stringify(value, (_key, v) => {
@@ -743,6 +874,24 @@ async function operation(command, context) {
       return outline(command.nodeId === undefined ? figma.currentPage : await loadedNode(command.nodeId, context), depth, maxNodes);
     }
     case 'find': return find(command, context);
+    case 'colors': {
+      const { maxNodes = 5000 } = command;
+      assert(Number.isInteger(maxNodes) && maxNodes >= 1 && maxNodes <= 5000, 'maxNodes must be 1–5000');
+      return colorsOf(await loadedNode(command.nodeId, context), maxNodes);
+    }
+    case 'palette': {
+      const { count = 6, points } = command, percent = value => Number.isFinite(value) && value >= 0 && value <= 100;
+      assert(Number.isInteger(count) && count >= 1 && count <= 16, 'count must be 1–16');
+      assert(points === undefined || Array.isArray(points) && points.length > 0 && points.length <= 50 && points.every(point => Array.isArray(point) && point.length === 2 && point.every(percent)), 'points must be 1–50 pairs [x, y], each in percent of the picture, 0–100');
+      let { data } = command;
+      if (data === undefined) {
+        const target = await loadedNode(command.nodeId, context);
+        assert('width' in target, 'palette needs a node with a size and a page has none; choose a frame');
+        data = figma.base64Encode(await target.exportAsync({ format: 'PNG', constraint: fitting(target, 256) }));
+      } else imageBytes(data); // Refuses what is too large or not base64.
+      const picture = await decode(data, points);
+      return Object.assign({ colors: quantize(picture.rgba, count) }, points && { points: picture.points.map(([r, g, b, a]) => hex({ r: r / 255, g: g / 255, b: b / 255, a: a / 255 })) });
+    }
     case 'fonts': {
       assert(command.query !== undefined, 'fonts needs a query, a part of the family name: {"op":"fonts","query":"Inter"}');
       const wanted = contains(command.query, 'query'), families = new Map();
@@ -958,9 +1107,7 @@ async function operation(command, context) {
       else assert(max === undefined && command.scale === undefined, 'scale and max work only for PNG and JPG');
       if (max !== undefined) {
         assert('width' in target, 'max needs the size of a node and a page has none; export a frame');
-        // What gets exported is the rendered area: rotated, with shadows and with content outside the frame. Sections and hidden nodes have none.
-        const { width, height } = 'absoluteRenderBounds' in target && target.absoluteRenderBounds || target;
-        if (Math.max(width, height) > max) options.constraint = { type: width >= height ? 'WIDTH' : 'HEIGHT', value: max };
+        options.constraint = fitting(target, max);
       }
       return { format, data: encoded(await target.exportAsync(options), context) };
     }
@@ -1085,6 +1232,11 @@ function validate(commands) {
     text: (value, field) => check(typeof value === 'string' && value, field, value, 'a nonempty string'),
     object: (value, field) => check(isObject(value), field, value, 'an object'),
     image,
+    'image|nodeId': (value, field, { nodeId }) => {
+      if (nodeId !== undefined) check(value === undefined, field, value, 'to be left out when nodeId is given');
+      else if (value === undefined) refuse('nodeId', 'missing; needs a node ID, or an image in "file" instead');
+      else image(value, field);
+    },
     props: (value, field, { op, kind }) => props(op === 'image.create' && value ? Object.assign({}, value, { fills: [] }) : value, op === 'style.upsert' ? new Set(STYLE_PROPS[kind]) : NODE_INPUT, field), // The image replaces fills.
     ref: define,
     node: (_value, _field, command) => nodeSpec(command, ''),
@@ -1169,6 +1321,8 @@ figma.ui.onmessage = async message => {
   if (message.type === 'ready') {
     sendContext();
     figma.ui.postMessage({ type: 'settings', token: connectionKey() });
+  } else if (message.type === 'pixels') {
+    if (decoding && message.id === decoding.id) decoding.finish(message); // Another ID is an answer that came too late.
   } else if (message.type === 'command') {
     if (typeof message.id !== 'string' || message.id.length > 100) return;
     if (completed.has(message.id)) { figma.ui.postMessage({ type: 'result', id: message.id, result: completed.get(message.id) }); return; }

@@ -1,0 +1,220 @@
+// Which colours a node paints with, and the main colours of a picture.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createFake, loadPlugin } from './fake-figma.mjs';
+import { openCli, TARGET } from './open-cli.mjs';
+import { openPanel, png } from './open-panel.mjs';
+
+const target = ['--target', TARGET], plain = value => JSON.parse(JSON.stringify(value));
+function open() {
+  const fake = createFake(), plugin = loadPlugin(fake), { run, evaluate } = plugin;
+  const read = async command => { const { ok, error, data } = await run(command); assert.equal(ok, true, error); return plain(data); };
+  const refused = async (command, message) => { const result = await run(command); assert.equal(result.ok, false); assert.match(result.error, message); return result; };
+  /** Runs a batch and gives its refs. */
+  const make = async (...commands) => { const { ok, error, refs } = await run({ op: 'batch', commands }); assert.equal(ok, true, error); return plain(refs); };
+  return { fake, figma: fake.figma, run, evaluate, read, refused, make };
+}
+const { evaluate } = open(), quantizer = evaluate('quantize');
+const quantize = (pixels, count = 6) => plain(quantizer(Uint8Array.from(pixels.flatMap(([r, g, b, a = 255]) => [r, g, b, a])), count));
+const fill = (count, pixel) => Array(count).fill(pixel);
+const RED = [228, 87, 46], CREAM = [244, 242, 236], INK = [23, 33, 27];
+const shown = ([r, g, b]) => '#' + Buffer.from([r, g, b]).toString('hex').toUpperCase();
+/** `steps` colours between two, both ends left out. */
+const between = (a, b, steps) => Array.from({ length: steps }, (_, i) => a.map((value, k) => Math.round(value + (b[k] - value) * (i + 1) / (steps + 1))));
+
+// --- colors ---
+const shape = (props, more) => ({ kind: 'RECTANGLE', props, ...more });
+const shadow = (color, visible = true) => ({ type: 'DROP_SHADOW', color, offset: { x: 0, y: 2 }, radius: 4, visible, blendMode: 'NORMAL' });
+const gradient = (...colors) => ({ type: 'GRADIENT_LINEAR', gradientTransform: [[1, 0, 0], [0, 1, 0]], gradientStops: colors.map((color, position) => ({ position, ...(color[0] === '#' ? { color } : { var: color }) })) });
+
+test('colors counts fills, strokes, parts of a text, gradient stops and shadows under their role', async () => {
+  const { read, make } = open();
+  const { root, box, text } = await make(
+    { op: 'node.create', kind: 'FRAME', ref: 'root', props: { fills: ['#FFFFFF'] }, children: [
+      shape({ fills: ['#E4572E', { color: '#00FF00', visible: false }], strokes: ['#17211B'], effects: [shadow({ r: 0, g: 0, b: 0, a: 0.2 }), shadow({ r: 1, g: 0, b: 1, a: 1 }, false), { type: 'LAYER_BLUR', radius: 2, visible: true }] }, { ref: 'box' }),
+      shape({ fills: [gradient('#E4572E', '#FFFFFF'), { ...gradient('#00FF00', '#00FF00'), visible: false }] }),
+      { kind: 'TEXT', ref: 'text', props: { characters: 'Hello world', fills: ['#17211B'] } }, { kind: 'TEXT', props: { fills: ['#00FF00'] } }
+    ] },
+    { op: 'text.range', nodeId: '$text', ranges: [{ start: 0, end: 5, fills: ['#E4572E80'] }] }
+  );
+  const { colors, ...rest } = await read({ op: 'colors', nodeId: root });
+  assert.deepEqual(rest, { scanned: 5, truncated: false });
+  const by = Object.fromEntries(colors.map(({ hex, ...entry }) => [hex, entry]));
+  assert.deepEqual(Object.keys(by), ['#17211B', '#E4572E', '#FFFFFF', '#00000033', '#E4572E80'], 'by count, then by hex');
+  assert.deepEqual(by['#17211B'], { count: 2, roles: { stroke: 1, text: 1 }, unbound: 2, nodes: [box, text] });
+  assert.deepEqual(by['#E4572E'].roles, { fill: 1, gradient: 1 }); assert.deepEqual(by['#FFFFFF'].roles, { fill: 1, gradient: 1 });
+  assert.deepEqual(by['#00000033'], { count: 1, roles: { effect: 1 }, unbound: 1, nodes: [box] }); assert.deepEqual(by['#E4572E80'].roles, { text: 1 });
+});
+
+test('colors tells a bound use from a raw one and names the raw ones first', async () => {
+  const { read, make } = open(), tied = { fills: ['$ink'] }, raw = { fills: ['#17211B'] };
+  const refs = await make(
+    { op: 'collection.upsert', name: 'Tokens', ref: 'tokens' }, { op: 'variable.upsert', collectionId: '$tokens', name: 'ink', type: 'COLOR', value: '#17211B', ref: 'ink' },
+    { op: 'style.upsert', kind: 'PAINT', name: 'Ink', ref: 'style', props: { paints: ['#17211B'] } },
+    { op: 'node.create', kind: 'FRAME', ref: 'root', props: { fills: [] }, children: [shape(tied, { ref: 'a' }), shape(tied, { ref: 'b' }), shape(tied, { ref: 'c' }), shape({ fillStyleId: '$style' }, { ref: 'd' }), shape(raw, { ref: 'e' }), shape(raw, { ref: 'f' }), shape({ fills: [gradient('$ink', '#FFFFFF')] })] },
+    { op: 'node.create', kind: 'FRAME', ref: 'other', props: { fills: [] }, children: [shape(tied)] }
+  );
+  const { colors: [ink, stop, white] } = await read({ op: 'colors', nodeId: refs.root });
+  assert.deepEqual(white, { hex: '#FFFFFF', count: 1, roles: { gradient: 1 }, unbound: 1, nodes: white.nodes });
+  // The fake keeps the colour a stop was written with, so the bound stop reads as black.
+  assert.deepEqual(ink, { hex: '#17211B', count: 6, roles: { fill: 6 }, variables: [refs.ink], styles: [refs.style], unbound: 2, nodes: [refs.e, refs.f, refs.a] });
+  assert.deepEqual(stop, { hex: '#000000', count: 1, roles: { gradient: 1 }, variables: [refs.ink], unbound: 0, nodes: white.nodes });
+  assert.equal((await read({ op: 'colors', nodeId: refs.other })).colors[0].unbound, 0);
+});
+
+test('colors leaves out what Figma never paints: masks and the parts of a boolean operation', async () => {
+  const { read, make } = open(), { root } = await make(
+    { op: 'node.create', kind: 'FRAME', ref: 'root', props: { fills: [] }, children: [shape({ fills: ['#00FF00'], isMask: true }), shape({ fills: ['#00FF00'] }, { ref: 'a' }), shape({ fills: ['#00FF00'] }, { ref: 'b' }), shape({ fills: ['#111111'], visible: false })] },
+    { op: 'node.boolean', operation: 'UNION', nodeIds: ['$a', '$b'], parentId: '$root', props: { fills: ['#E4572E'] } }
+  );
+  assert.deepEqual((await read({ op: 'colors', nodeId: root })).colors.map(item => item.hex), ['#111111', '#E4572E']);
+});
+
+test('colors says what it cut: nodes, and colours after the first 50', async () => {
+  const { read, refused, make } = open(), many = Array.from({ length: 60 }, (_, i) => shape({ fills: ['#' + (i + 1).toString(16).padStart(6, '0')] }));
+  const { root } = await make({ op: 'node.create', kind: 'FRAME', ref: 'root', props: { fills: [] }, children: many });
+  const all = await read({ op: 'colors', nodeId: root }), part = await read({ op: 'colors', nodeId: root, maxNodes: 11 });
+  assert.equal(all.colors.length, 50); assert.equal(all.more, 10); assert.equal(all.scanned, 61); assert.equal(all.truncated, false);
+  assert.equal(part.colors.length, 10); assert.equal(part.scanned, 11); assert.equal(part.truncated, true); assert.ok(!('more' in part));
+  assert.equal((await read({ op: 'colors', nodeId: root, maxNodes: 61 })).truncated, false);
+  assert.equal((await read({ op: 'colors', nodeId: '0:0' })).scanned, 63, 'the document and its page');
+  for (const maxNodes of [0, 5001, 1.5]) await refused({ op: 'colors', nodeId: root, maxNodes }, /maxNodes must be 1–5000/);
+});
+
+test('colors goes on past a node that Figma cannot read, and says so', async () => {
+  const { figma, read, make } = open(), { root, bad, odd } = await make({ op: 'node.create', kind: 'FRAME', ref: 'root', props: { fills: ['#FFFFFF'] }, children: [shape({}, { ref: 'bad' }), shape({}, { ref: 'odd' }), shape({ fills: ['#E4572E'] })] });
+  Object.defineProperty(await figma.getNodeByIdAsync(bad), 'fills', { get() { throw new Error('unreadable'); } });
+  Object.defineProperty(await figma.getNodeByIdAsync(odd), 'fills', { value: figma.mixed });
+  const { colors, warnings } = await read({ op: 'colors', nodeId: root });
+  assert.equal(colors.length, 2); assert.equal(warnings.length, 2); assert.equal(warnings[0], bad + ': unreadable'); assert.ok(warnings[1].startsWith(odd + ' fills: '));
+});
+
+// --- quantize ---
+test('two flat colours come back exactly, with their shares', () => {
+  assert.deepEqual(quantize([...fill(75, CREAM), ...fill(25, RED)]), [{ hex: shown(CREAM), share: 0.75 }, { hex: shown(RED), share: 0.25 }]);
+});
+
+test('the blends of a soft edge are not colours of their own', () => {
+  for (const [size, steps] of [[100, 10], [100, 5], [40, 4], [1000, 100], [4000, 40]]) {
+    const blends = between(CREAM, RED, steps).flatMap(pixel => fill(size / 10 / steps, pixel)), label = `${size} pixels, ${steps} steps`;
+    const colors = quantize([...fill(size * 0.6, CREAM), ...blends, ...fill(size * 0.3, RED)]);
+    assert.deepEqual(colors.map(item => item.hex), [shown(CREAM), shown(RED)], label);
+    assert.ok(Math.abs(colors[0].share - 0.65) <= 0.015 && Math.abs(colors[1].share - 0.35) <= 0.015, label + ': ' + JSON.stringify(colors));
+  }
+});
+
+test('a flat colour on the line between two others stays, and so does a gradient', () => {
+  const white = [255, 255, 255], black = [0, 0, 0], gray = [128, 128, 128], edges = between(white, black, 50).filter(([value]) => value !== 128);
+  assert.deepEqual(quantize([...fill(600, white), ...fill(320, black), ...fill(30, gray), ...edges]).map(item => item.hex), ['#FFFFFF', '#000000', '#808080']);
+  assert.equal(quantize([...fill(100, white), ...fill(50, black), ...between(white, black, 90)]).length, 6);
+});
+
+test('transparent pixels do not count, and an empty or tiny picture is no error', () => {
+  assert.deepEqual(quantize([...fill(90, [255, 0, 0, 0]), ...fill(10, RED)]), [{ hex: shown(RED), share: 1 }]);
+  assert.deepEqual(quantize(fill(10, [0, 0, 0, 0])), []); assert.deepEqual(quantize([]), []);
+  assert.deepEqual(quantize([INK]), [{ hex: shown(INK), share: 1 }]);
+});
+
+test('a colour under 1% is dropped, at 1% it stays', () => {
+  assert.deepEqual(quantize([...fill(991, CREAM), ...fill(9, RED)]).map(item => item.hex), [shown(CREAM)]);
+  assert.deepEqual(quantize([...fill(990, CREAM), ...fill(10, RED)]).map(item => item.hex), [shown(CREAM), shown(RED)]);
+});
+
+test('at most `count` colours, never over 16, each one from the picture, whatever the order of its pixels', () => {
+  let seed = 7;
+  const random = () => (seed = seed * 48271 % 2147483647) / 2147483647, pixels = Array.from({ length: 2000 }, () => [random(), random(), random()].map(value => Math.floor(value * 256)));
+  const own = new Set(pixels.map(shown)), shuffled = [...pixels].sort((a, b) => a[2] - b[2]);
+  for (const [count, length] of [[1, 1], [6, 6], [16, 16], [99, 16]]) {
+    const colors = quantize(pixels, count);
+    assert.equal(colors.length, length); assert.ok(colors.every(item => own.has(item.hex)));
+    assert.deepEqual(colors.map(item => item.share), colors.map(item => item.share).sort((a, b) => b - a)); assert.ok(Math.abs(colors.reduce((sum, item) => sum + item.share, 0) - 1) < 0.09);
+    assert.deepEqual(quantize(pixels, count), colors); assert.deepEqual(quantize(shuffled, count), colors);
+  }
+  assert.deepEqual(quantize([...fill(50, RED), ...fill(50, INK)]).map(item => item.hex), [shown(INK), shown(RED)], 'a tie goes by colour');
+});
+
+// --- palette ---
+const base64 = bytes => bytes.toString('base64');
+test('palette reads a picture through the panel, with the pixel at each point at full size', async () => {
+  const { fake, read } = open(), reads = openPanel(fake), wide = Array.from({ length: 200 * 100 }, (_, i) => i % 200 < 150 ? CREAM : RED);
+  wide[99 * 200 + 199] = [1, 2, 3]; wide[0] = [9, 9, 9, 0];
+  const data = await read({ op: 'palette', data: base64(png(200, wide)), points: [[0, 0], [10, 50], [80, 50.5], [100, 100]] });
+  assert.deepEqual(data, { colors: [{ hex: shown(CREAM), share: 0.75 }, { hex: shown(RED), share: 0.25 }], points: ['#09090900', shown(CREAM), shown(RED), '#010203'] });
+  assert.deepEqual(reads, [[64, 32], [1, 1], [1, 1], [1, 1], [1, 1]]);
+  assert.deepEqual(await read({ op: 'palette', data: base64(png(1, [INK])) }), { colors: [{ hex: shown(INK), share: 1 }] });
+  assert.deepEqual(await read({ op: 'palette', data: base64(png(4, fill(8, [0, 0, 0, 0]))) }), { colors: [] });
+  assert.deepEqual(reads.slice(-2), [[1, 1], [4, 2]], 'a small picture is not enlarged');
+});
+
+test('palette of a node exports at most 256 px, changes nothing and leaves no undo step', async () => {
+  const { fake, figma, read, refused } = open(), settings = [], node = figma.createRectangle();
+  openPanel(fake);
+  Object.defineProperty(node, 'exportAsync', { value: async options => { settings.push(plain(options)); return Uint8Array.from(png(2, [RED, RED])); } });
+  const before = fake.document(); let steps = 0;
+  const { commitUndo } = figma; figma.commitUndo = () => { steps++; commitUndo(); };
+  for (const [width, height] of [[1000, 500], [500, 1000], [100, 50]]) { node.resize(width, height); assert.deepEqual(await read({ op: 'palette', nodeId: node.id }), { colors: [{ hex: shown(RED), share: 1 }] }); }
+  assert.deepEqual(settings.map(item => item.constraint), [{ type: 'WIDTH', value: 256 }, { type: 'HEIGHT', value: 256 }, { type: 'SCALE', value: 1 }]); assert.ok(settings.every(item => item.format === 'PNG'));
+  node.resize(100, 100); await read({ op: 'colors', nodeId: node.id });
+  assert.deepEqual(fake.document(), before); assert.equal(steps, 0);
+  await refused({ op: 'palette', nodeId: '0:1' }, /page has none/);
+});
+
+test('palette refuses what it cannot read, and the next one works', async () => {
+  const { fake, run, evaluate, read, refused } = open(), data = base64(png(1, [RED])), later = [];
+  openPanel(fake);
+  await refused({ op: 'palette', data: base64(Buffer.from('not a picture')) }, /could not be read: The source image could not be decoded/);
+  for (const [command, message] of [[{}, /nodeId: missing/], [{ nodeId: '1:2', data }, /data: .*nodeId is given/], [{ data: 7 }, /base64/]]) assert.equal((await refused({ op: 'batch', commands: [{ op: 'context' }, { op: 'palette', ...command }] }, message)).mayHaveChanges, false);
+  for (const count of [0, 17, 2.5]) await refused({ op: 'palette', data, count }, /count must be 1–16/);
+  for (const points of [[], [[50]], [[50, 101]], [[-1, 0]], [['50', '50']], fill(51, [1, 1]), '50,50']) await refused({ op: 'palette', data, points }, /points must be/);
+  // A panel that never answers. Its answer comes after the plugin gave up and must not reach the next command.
+  fake.ui.answer('pixels', message => { later.push(message); });
+  evaluate('globalThis.waits = []; setTimeout = (run, ms) => { waits.push(ms); Promise.resolve().then(run); return 0; }');
+  await refused({ op: 'palette', data }, /panel did not answer within 20 seconds/);
+  assert.deepEqual(plain(evaluate('waits')), [20000]);
+  await fake.ui.send({ type: 'pixels', id: later[0].id, error: 'late' });
+  evaluate('setTimeout = () => 0'); // This one never gives up.
+  const next = run({ op: 'palette', data });
+  await new Promise(setImmediate);
+  await fake.ui.send({ type: 'pixels', id: later[0].id, error: 'late' });
+  await fake.ui.send({ type: 'pixels', id: later[1].id, width: 1, height: 1, rgba: Uint8Array.from([...RED, 255]) });
+  const result = await next;
+  assert.equal(result.ok, true, result.error); assert.equal(result.data.colors[0].hex, shown(RED));
+  openPanel(fake); await read({ op: 'palette', data });
+});
+
+// --- CLI ---
+async function openLive(t) {
+  const own = open(), dir = mkdtempSync(join(tmpdir(), 'design-bridge-colors-')), cli = await openCli(t, own.run);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  openPanel(own.fake);
+  return Object.assign(cli, own, { put: (name, content) => { const path = join(dir, name); writeFileSync(path, content); return path; } });
+}
+
+test('colors and palette from the command line', async t => {
+  const { cli, commands, put, make } = await openLive(t), logo = png(10, [...fill(60, CREAM), ...fill(40, RED)]), path = put('logo.png', logo);
+  const { box } = await make({ op: 'node.create', kind: 'RECTANGLE', ref: 'box', props: { fills: ['#E4572E'] } });
+  assert.equal((await cli(['colors', box, ...target])).out, `{"colors":[{"hex":"#E4572E","count":1,"roles":{"fill":1},"unbound":1,"nodes":["${box}"]}],"scanned":1,"truncated":false}\n`);
+  assert.deepEqual(commands.pop(), { op: 'colors', nodeId: box });
+  assert.equal((await cli(['palette', path, '--points', '50,90', ...target])).out, '{"colors":[{"hex":"#F4F2EC","share":0.6},{"hex":"#E4572E","share":0.4}],"points":["#E4572E"]}\n');
+  assert.deepEqual(commands.pop(), { op: 'palette', data: base64(logo), points: [[50, 90]] });
+  for (const id of ['1:2', 'I1:2;3:4', 'I1:2;3:4;5:6']) { await cli(['palette', id, '--count', '3', '--points', '1,2;3.5 4', ...target]); assert.deepEqual(commands.pop(), { op: 'palette', nodeId: id, count: 3, points: [[1, 2], [3.5, 4]] }); }
+  const inBatch = await cli(['run', put('ask.json', JSON.stringify({ op: 'batch', commands: [{ op: 'palette', file: 'logo.png', count: 1 }] })), ...target]);
+  assert.equal(inBatch.json.data[0].colors.length, 1, inBatch.out);
+});
+
+test('palette sends only pictures, points an SVG to colors, and checks its arguments first', async t => {
+  const { cli, commands, put } = await openLive(t), secret = 'a1b2c3d4'.repeat(8), svg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+  for (const [args, message] of [
+    [[put('logo.svg', svg)], /logo\.svg is an SVG.*svg\.create.*colors.*nothing was sent/], [[put('fake.png', svg)], /is an SVG/],
+    [[put('key.html', secret)], /key\.html is not a PNG, JPEG or GIF image; nothing was sent/], [[put('renamed.png', secret)], /not a PNG/], [[put('large.png', Buffer.concat([png(1, [RED]), Buffer.alloc(5000000)]))], /limit is 5000000/],
+    [['none.png'], /File not found/], [['1:x'], /File not found/], [['.'], /not a file/], [[], /Usage: design-bridge palette <id\|file>/],
+    ...['50', '50,', '1,2;', 'a,b', '1,2,3', '-1,2'].map(points => [['1:2', '--points=' + points], /--points takes x,y;x,y in percent\. Usage/]), [['1:2', '--count', 'six'], /--count takes a number/]
+  ]) {
+    const { code, out, err } = await cli(['palette', ...args, ...target]);
+    assert.equal(code, 1, args.join(' ')); assert.equal(out, ''); assert.match(err, message, args.join(' ')); assert.match(err, /^[^\n]+\n$/); assert.ok(!err.includes(secret));
+  }
+  assert.deepEqual(commands, []);
+});

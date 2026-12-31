@@ -22,6 +22,8 @@ const COMMANDS = {
   find: ['[name] [--type T] [--text s] [--component id] [--in id] [--limit n]', 'nodes by part of the name or text, on the page or in a node'],
   get: ['<id> [--depth n] [--fields a,b] [--raw]', 'properties, depth 2; with --fields only those, depth 0'],
   selection: ['', 'the selected nodes'],
+  colors: ['<id>', 'colors in a node: uses, variables, styles, unbound'],
+  palette: ['<id|file> [--count n] [--points x,y;x,y]', 'main colors of a node, PNG, JPEG or GIF; --points: exact colors at x%,y%'],
   styles: ['[name]', 'local styles'],
   variables: ['[name]', 'local variables'],
   fonts: ['<name>', 'font families'],
@@ -38,7 +40,8 @@ From tree on, commands need --target <target from status>. Output is compact JSO
 
 ${Object.entries(COMMANDS).map(([name, [usage, about]]) => `${name}${usage && ' ' + usage}: ${about}`).join('\n')}
 
-Quote an ID that contains ";".`;
+Quote an argument that contains ";".`;
+const NODE_ID = /^I?\d+:\d+(;\d+:\d+)*$/;
 const NEEDS_TARGET = 'Run design-bridge status and pass its target with --target';
 
 /** Positional arguments and options of a command. Throws for anything its usage does not name. */
@@ -60,10 +63,16 @@ function parse(action, args) {
   if (options.target && !values.target) throw new Error(NEEDS_TARGET);
   if (positionals.length > places.length) refuse('Unexpected argument ' + JSON.stringify(positionals[places.length]));
   if (positionals.length < places.filter(place => place[0] === '<').length) refuse('Missing ' + places[positionals.length]);
-  for (const name of ['wait', 'depth', 'limit', 'scale', 'max', 'max-nodes']) {
+  for (const name of ['wait', 'depth', 'limit', 'scale', 'max', 'max-nodes', 'count']) {
     if (values[name] === undefined) continue;
     if (!/^\d+(\.\d+)?$/.test(values[name])) refuse(`--${name} takes a number`);
     values[name] = Number(values[name]);
+  }
+  if (values.points !== undefined) {
+    // PowerShell hands over 50,50 as "50 50".
+    values.points = values.points.split(';').map(point => point.trim().split(/[\s,]+/));
+    if (!values.points.every(point => point.length === 2 && point.every(value => /^\d+(\.\d+)?$/.test(value)))) refuse('--points takes x,y;x,y in percent');
+    values.points = values.points.map(point => point.map(Number));
   }
   if (action === 'find' && positionals.length && values.name !== undefined) refuse('Give one name');
   return { values, positionals };
@@ -71,7 +80,7 @@ function parse(action, args) {
 
 /** The plugin operation behind a command that prints what it reads. */
 function reading(action, first, options) {
-  if (action === 'tree') return { op: action, nodeId: first, ...options };
+  if (action === 'tree' || action === 'colors') return { op: action, nodeId: first, ...options };
   if (action === 'find') return { op: action, name: first, ...options };
   if (action !== 'get') return { op: action, query: first };
   const { fields, ...rest } = options;
@@ -165,6 +174,11 @@ async function dispatch(action, args, { dir, port, log, stdin }) {
       if (preview ? format !== 'PNG' : !format) throw new Error(`${second}: ${action} needs a file name that ends in ${preview ? '.png' : '.png, .jpg, .svg or .pdf'}`);
       const { data } = await read({ op: 'export', nodeId: first, format, ...(preview ? { max: 1568 } : options) });
       log(await save(second, Buffer.from(data, 'base64')));
+      return 0;
+    }
+    case 'palette': {
+      const command = { op: action, ...(NODE_ID.test(first) ? { nodeId: first } : { file: first }), ...options };
+      print(await read(await inlineFiles(command, '.')));
       return 0;
     }
     case 'image': {

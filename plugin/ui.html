@@ -138,6 +138,27 @@
       }
     }
   }
+  // The plugin's sandbox has no image decoder. This only reads pixels; which colors matter is decided in code.js.
+  async function readPixels({ id, data, points }) {
+    try {
+      const image = await createImageBitmap(new Blob([Uint8Array.from(atob(data), character => character.charCodeAt(0))]));
+      const { width, height } = image, scale = Math.min(1, 64 / Math.max(width, height));
+      // Without smoothing, so that every pixel is one the image has.
+      const read = (wide, high, ...area) => {
+        const canvas = Object.assign(document.createElement('canvas'), { width: wide, height: high }), context = canvas.getContext('2d', { willReadFrequently: true });
+        context.imageSmoothingEnabled = false;
+        context.drawImage(image, ...area, 0, 0, wide, high);
+        return new Uint8Array(context.getImageData(0, 0, wide, high).data.buffer); // Figma passes on no other typed array.
+      };
+      const at = (percent, size) => Math.min(size - 1, Math.floor(percent / 100 * size));
+      post({
+        type: 'pixels', id, width, height,
+        rgba: read(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)), 0, 0, width, height),
+        points: points && points.map(([x, y]) => Array.from(read(1, 1, at(x, width), at(y, height), 1, 1)))
+      });
+      image.close();
+    } catch (error) { post({ type: 'pixels', id, error: error.message }); }
+  }
   function connect() {
     // Only a new run of the plugin can read a new key.
     if (!key) { show('The connection key is missing', RUN_AGAIN); return; }
@@ -165,6 +186,7 @@
       documentInfo = message;
       document.getElementById('context').textContent = message.document + ' / ' + message.page + ' · Selected: ' + message.selection;
     }
+    if (message.type === 'pixels') readPixels(message);
     if (message.type === 'result' && pending && message.id === pending.id) { const resolve = pending.resolve; pending = null; resolve(message.result); }
   };
   post({ type: 'ready' });
