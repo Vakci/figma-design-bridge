@@ -20,7 +20,7 @@
   .note { font-size: 11px; margin-top: 12px; }
 </style>
 <header><svg class="mark" aria-hidden="true" viewBox="0 0 16 16" shape-rendering="crispEdges"><path fill="#bdfb66" d="M2 0h12v1h1v1h1v12h-1v1h-1v1H2v-1H1v-1H0V2h1V1h1z"/><path fill="#7cb82e" d="M0 11h2v1H0zM4 11h2v1H4zM8 11h2v1H8zM12 11h2v1h-2zM2 12h2v1H2zM6 12h2v1H6zM10 12h2v1h-2zM14 12h2v1h-2z"/><path fill="#172312" d="M4 2h1v9H4zM11 2h1v9h-1zM0 7h16v1H0zM3 3h3v1H3zM10 3h3v1h-3zM2 4h1v1H2zM6 4h1v1H6zM9 4h1v1H9zM13 4h1v1h-1zM1 5h1v1H1zM7 5h2v1H7zM14 5h1v1h-1zM0 6h1v1H0zM15 6h1v1h-1z"/></svg><h1>Design Bridge</h1></header>
-<p class="muted">Lets your coding agent read and edit this document while this panel is open.</p>
+<p class="muted">Lets your coding agent read and edit this document while this plugin runs.</p>
 <div class="status" id="status" role="status" aria-live="polite"><span class="dot"></span><span id="statusText">Starting…</span></div>
 <div id="context" class="muted">Reading the document…</div>
 <button id="takeover" hidden>Use this document</button>
@@ -30,6 +30,8 @@
 <script>
   const BASE = 'http://localhost:3847';
   const RUN_AGAIN = 'Ask your agent to start Design Bridge, or run design-bridge start. Then run this plugin again.';
+  const HIDES = '\nThis panel hides in a moment and comes back when it needs you.';
+  const QUIET = ['Connected', 'Applying changes…']; // The only states that need nothing from the user.
   const button = document.getElementById('connect');
   const takeover = document.getElementById('takeover');
   // Figma's sandboxed iframe may not expose secure-context crypto.randomUUID.
@@ -39,8 +41,21 @@
   let running = false, connected = false;
   let other = null; // Name of the document that holds the connection while this panel waits.
   let insist = false; // The user pressed "Use this document"; good for one attempt.
+  let visible = true, hiding = null; // hiding: the timer that hides the panel.
   function post(message) { parent.postMessage({ pluginMessage: message }, '*'); }
+  function setVisible(on) { visible = on; post({ type: 'panel', visible: on }); }
+  // In a quiet state the panel hides after 3 seconds, and a command does not bring it back. Any other state shows it at once.
+  function hideOrShow(quiet) {
+    if (quiet) {
+      if (visible && hiding === null) hiding = setTimeout(() => { hiding = null; setVisible(false); }, 3000);
+      return;
+    }
+    clearTimeout(hiding);
+    hiding = null;
+    if (!visible) setVisible(true);
+  }
   function show(text, detail) {
+    hideOrShow(wanted && QUIET.includes(text));
     document.getElementById('statusText').textContent = text;
     document.getElementById('status').classList.toggle('connected', connected);
     if (detail !== undefined) document.getElementById('log').textContent = detail;
@@ -94,7 +109,7 @@
         insist = false;
         await request('/connect', { clientId, document: documentInfo.document, page: documentInfo.page, takeover: force }, AbortSignal.timeout(5000));
         connected = true; other = null; insist = false; delay = 1000;
-        show('Connected', 'Ready. Continue the conversation with your agent.');
+        show('Connected', 'Ready. Continue the conversation with your agent.' + HIDES);
         await serve();
       } catch (error) {
         connected = false;
@@ -118,9 +133,12 @@
       const job = await request('/next?clientId=' + clientId, undefined, polling.signal).finally(() => { polling = null; });
       if (!job) continue;
       show('Applying changes…', 'Command: ' + job.command.op + '\nWaiting for Figma to finish. Closing the plugin ends the wait.');
+      // By now the agent has been told to ask the user, who must not take a slow command for a dead plugin.
+      const slow = setTimeout(() => show('Still applying changes…', 'Figma has not finished this command yet. Closing the plugin stops it.'), 60000);
       const result = await new Promise(resolve => { pending = { id: job.id, resolve }; post({ type: 'command', id: job.id, command: job.command }); });
+      clearTimeout(slow);
       await report(job.id, result);
-      show('Connected', result.ok ? '✓ ' + job.command.op + ' finished.' : 'Error: ' + result.error + (result.mayHaveChanges ? '\nSome changes may have been applied. Check the document before repeating.' : ''));
+      show('Connected', (result.ok ? '✓ ' + job.command.op + ' finished.' : 'Error: ' + result.error + (result.mayHaveChanges ? '\nSome changes may have been applied. Check the document before repeating.' : '')) + HIDES);
     }
   }
   // Repeats only the report. A received command is never executed again.

@@ -97,7 +97,7 @@ function reading(action, first, options) {
   return { op: action, nodeId: first, ...(fields !== undefined && { depth: 0, fields: fields.split(/[\s,]+/) }), ...rest };
 }
 
-const STUCK = "Figma has not reported back. Ask the person at the computer: if the plugin panel still says it is waiting for Figma, let it finish and then run design-bridge result; otherwise open Design Bridge in Figma and click 'Use this document'. The outcome of this command is unknown: read the document before repeating it.";
+const STUCK = "Figma has not reported back. Ask the person at the computer: if the Design Bridge panel says it is still applying changes or waiting for Figma, let it finish and then run design-bridge result; otherwise run Design Bridge in Figma again and click 'Use this document'. The outcome of this command is unknown: read the document before repeating it.";
 
 /** Waits up to `wait` seconds for a document. Sends nothing to Figma while a command is pending. */
 async function readStatus(client, wait) {

@@ -1778,6 +1778,9 @@ figma.ui.onmessage = async message => {
   if (message.type === 'ready') {
     sendContext();
     figma.ui.postMessage({ type: 'settings', token: connectionKey() });
+  } else if (message.type === 'panel') {
+    if (message.visible === true) figma.ui.show();
+    else if (message.visible === false) figma.ui.hide();
   } else if (message.type === 'pixels') {
     if (decoding && message.id === decoding.id) decoding.finish(message); // Another ID is an answer that came too late.
   } else if (message.type === 'command') {

@@ -71,7 +71,8 @@ async function setup(t, options = {}) {
 
 /** The panel. `fetch` is a stub or a bridge from setup(); `plugin` answers the messages the panel posts. */
 function openPanel(t, { fetch: answer, bridge, plugin = () => {}, token = bridge ? bridge.token : key(), document = 'Doc' }) {
-  const timers = [], delays = [], requests = [], elements = {};
+  const timers = [], delays = [], requests = [], elements = {}, aside = [], shown = [];
+  let now = 0;
   // Document names and errors are untrusted text, so writing markup throws.
   const markup = { get() { throw new Error('The panel used markup'); }, set() { throw new Error('The panel wrote markup'); } };
   const element = id => elements[id] ||= Object.defineProperties(
@@ -82,9 +83,10 @@ function openPanel(t, { fetch: answer, bridge, plugin = () => {}, token = bridge
   const context = vm.createContext({
     window: {}, document: { getElementById: element }, AbortController, AbortSignal,
     crypto: { getRandomValues: array => array.map((_, i) => { array[i] = randomBytes(1)[0]; return array[i]; }) && array },
-    parent: { postMessage: ({ pluginMessage }) => plugin(pluginMessage, receive) },
-    setTimeout: (run, ms) => { const timer = { run, ms }; timers.push(timer); delays.push(ms); return timer; },
-    clearTimeout: timer => { const index = timers.indexOf(timer); if (index >= 0) timers.splice(index, 1); },
+    parent: { postMessage: ({ pluginMessage }) => { if (pluginMessage.type === 'panel') shown.push(pluginMessage.visible); plugin(pluginMessage, receive); } },
+    // The 3 s before the panel hides and the 60 s of a command pass with pass(), apart from the pauses of the connection, which tick() ends.
+    setTimeout: (run, ms) => { if (ms === 3000 || ms === 60000) { const timer = { run, ms, at: now + ms }; aside.push(timer); return timer; } const timer = { run, ms }; timers.push(timer); delays.push(ms); return timer; },
+    clearTimeout: timer => { for (const list of [timers, aside]) { const index = list.indexOf(timer); if (index >= 0) list.splice(index, 1); } },
     fetch: async (url, init) => {
       const path = url.replace('http://localhost:3847', ''), body = init.body && JSON.parse(init.body);
       requests.push({ url, path: path.split('?')[0], body, headers: init.headers });
@@ -105,6 +107,12 @@ function openPanel(t, { fetch: answer, bridge, plugin = () => {}, token = bridge
     count: path => requests.filter(item => item.path === path).length,
     /** Waits for the panel's next pause, ends it and returns its length. */
     async tick() { const timer = await until(() => timers.shift(), 'a pause of the panel'); timer.run(); return timer.ms; },
+    /** What the panel asked of the plugin, in order: true to be visible, false to be hidden. It opens visible. */
+    shown, get visible() { return shown.at(-1) ?? true; },
+    /** Whether the 3 s are running; pass3s() ends them. */
+    get hiding() { const hides = aside.filter(timer => timer.ms === 3000); assert.ok(hides.length < 2, 'two waits at once'); return hides.length === 1; },
+    pass3s() { assert.ok(self.hiding, 'the panel is not about to hide'); self.pass(3000); },
+    pass(ms) { now += ms; for (const timer of aside.filter(item => item.at <= now)) { aside.splice(aside.indexOf(timer), 1); timer.run(); } },
     close: () => cut.abort(),
     settings: () => receive({ type: 'settings', token })
   };
@@ -771,4 +779,179 @@ test('the bridge answers an oversized result with 400 instead of cutting the con
   assert.equal(answer.code, 400); assert.match(answer.error, /8 MiB/);
   await bridge.call('/result', { clientId: A, id, result: { ok: false, error: 'short' } });
   assert.equal((await command).error, 'short');
+});
+
+/** A panel against a stub that says yes to everything. `service.poll` ends the poll it holds; `service.answers` replaces the answer of a path. */
+async function connectedPanel(t) {
+  const service = { answers: {} };
+  const panel = openPanel(t, {
+    plugin: (message, receive) => { if (message.type === 'command') receive({ type: 'result', id: message.id, result: { ok: true } }); },
+    fetch: (path, body, init) => {
+      if (service.answers[path]) return service.answers[path]();
+      if (path === '/disconnect') service.poll(() => json(204)); // As the bridge does.
+      if (path === '/next') return Promise.race([forever(init), new Promise(resolve => { service.poll = answer => resolve(answer()); })]);
+      return json(200, {});
+    }
+  });
+  panel.settings();
+  await until(() => service.poll, 'poll');
+  return { panel, service };
+}
+const other = document => () => json(409, { error: 'Another Figma document is connected', document });
+
+test('the panel stays visible for 3 seconds after it connects, says so, and then hides', async t => {
+  const { panel } = await connectedPanel(t);
+  assert.match(panel.text(), /^Connected\nReady\..*\nThis panel hides in a moment and comes back when it needs you\.$/);
+  assert.equal(panel.visible, true); assert.equal(panel.hiding, true);
+  panel.pass3s();
+  assert.equal(panel.visible, false); assert.equal(panel.hiding, false); assert.deepEqual(panel.shown, [false]);
+});
+
+test('a change of state within the 3 seconds cancels the hiding, and the next connection starts it anew', async t => {
+  const { panel, service } = await connectedPanel(t);
+  service.answers['/connect'] = refused;
+  service.poll(refused);
+  await until(() => /not running/.test(panel.text()), 'outage');
+  assert.equal(panel.hiding, false);
+  delete service.answers['/connect'];
+  await panel.tick();
+  await until(panel.connected, 'reconnection');
+  assert.equal(panel.hiding, true); assert.deepEqual(panel.shown, []);
+  panel.pass3s();
+  assert.equal(panel.visible, false);
+});
+
+const job = () => json(200, { id: 'x', command: { op: 'styles' } });
+for (const [state, text, enter] of [
+  ['the service is not running', /^The service is not running/, (panel, service) => { service.poll(refused); }],
+  ['reconnecting', /^Reconnecting…/, (panel, service) => { service.poll(() => json(500, {})); }],
+  ['the key has changed', /^The connection key has changed/, (panel, service) => { service.poll(() => json(401, {})); }],
+  ['the key is missing', /^The connection key is missing/, panel => { panel.receive({ type: 'settings', token: '' }); }],
+  ['the service does not take a result', /^Keeping the result until the service answers…/, (panel, service) => { service.answers['/result'] = () => json(500, {}); service.poll(job); }],
+  ['the user disconnects', /^Disconnected/, panel => { panel.press('connect'); assert.match(panel.text(), /^Disconnecting…/); assert.equal(panel.visible, true); }],
+  ['another document is connected', /^Another document is connected/, async (panel, service) => { service.answers['/connect'] = other('Two'); service.poll(other()); await panel.tick(); }],
+  ['another run of the plugin is connected', /^Another run of this plugin is connected/, async (panel, service) => { service.answers['/connect'] = other('Doc'); service.poll(other()); await panel.tick(); }],
+  ['the previous document may return', /^Waiting for the previous document…/, async (panel, service) => {
+    service.answers['/connect'] = other('Two'); service.answers['/status'] = () => json(200, { connected: false, client: null });
+    service.poll(other()); await panel.tick(); await panel.tick();
+  }]
+]) test('a hidden panel comes back at once and stays: ' + state, async t => {
+  const { panel, service } = await connectedPanel(t);
+  panel.pass3s();
+  await enter(panel, service);
+  await until(() => text.test(panel.text()), state);
+  assert.deepEqual(panel.shown, [false, true]); assert.equal(panel.hiding, false);
+});
+
+test('a panel that has never connected does not hide', async t => {
+  for (const [token, fetch] of [['', refused], [key(), refused], [key(), async () => json(401, {})], [key(), async path => path === '/connect' ? other('Two')() : json(200, { connected: true, client: { document: 'Two' } })]]) {
+    const panel = openPanel(t, { token, fetch });
+    panel.settings();
+    for (let i = 0; i < 50; i++) await turn();
+    assert.equal(panel.hiding, false); assert.deepEqual(panel.shown, []);
+  }
+});
+
+test('the panel hides again 3 seconds after an outage, also one that began while a result was kept', async t => {
+  for (const kept of [false, true]) {
+    const { panel, service } = await connectedPanel(t);
+    panel.pass3s();
+    if (kept) { service.answers['/result'] = refused; service.poll(job); } else { service.answers['/connect'] = refused; service.poll(refused); }
+    await until(() => panel.visible, 'outage');
+    service.answers = {};
+    await panel.tick();
+    await until(() => /^Connected\n/.test(panel.text()), 'connection');
+    assert.equal(panel.visible, true); assert.equal(panel.hiding, true);
+    panel.pass3s();
+    assert.deepEqual(panel.shown, [false, true, false]);
+  }
+});
+
+test('the 3 seconds are not prolonged by commands, and a disconnect during a command does not hide the panel', async t => {
+  let finish;
+  const bridge = await setup(t);
+  const panel = openPanel(t, { bridge, plugin: (message, receive) => { if (message.type === 'command') finish = () => receive({ type: 'result', id: message.id, result: { ok: true } }); } });
+  panel.settings();
+  await until(panel.connected, 'connection');
+  bridge.call('/command', { op: 'styles' }, { target: panel.target });
+  await until(() => finish, 'command');
+  panel.pass3s(); // The wait that began with the connection.
+  assert.match(panel.text(), /^Applying changes…/); assert.equal(panel.visible, false);
+  panel.press('connect');
+  assert.equal(panel.visible, true);
+  finish();
+  await until(panel.idle, 'stopped');
+  assert.deepEqual(panel.shown, [false, true]); assert.equal(panel.hiding, false);
+});
+
+/** A hidden panel on a bridge. `command()` sends one and gives what lets Figma finish it, once the panel holds it. */
+async function hiddenPanel(t) {
+  let held;
+  const bridge = await setup(t), panel = openPanel(t, { bridge, plugin: (message, receive) => { if (message.type === 'command') held = () => receive({ type: 'result', id: message.id, result: { ok: true, data: 7 } }); } });
+  panel.settings();
+  await until(panel.connected, 'connection');
+  panel.pass3s();
+  return { panel, command: async () => {
+    held = null;
+    const answer = bridge.call('/command', { op: 'styles' }, { target: panel.target });
+    await until(() => held, 'command');
+    return async () => { held(); assert.equal((await answer).data, 7); await until(() => /^Connected\n✓ styles finished\./.test(panel.text()), 'the end of the command'); };
+  } };
+}
+
+test('a command that takes 59 seconds leaves a hidden panel hidden, also when another one follows', async t => {
+  const { panel, command } = await hiddenPanel(t);
+  for (let i = 0; i < 2; i++) {
+    const finish = await command();
+    panel.pass(59000);
+    await finish();
+  }
+  panel.pass(60000);
+  assert.match(panel.text(), /^Connected/); assert.deepEqual(panel.shown, [false]);
+});
+
+test('a command that takes 60 seconds shows the panel, which hides 3 seconds after the command ends', async t => {
+  const { panel, command } = await hiddenPanel(t);
+  for (const shown of [[false, true], [false, true, false, true]]) { // The second command has 60 seconds of its own.
+    const finish = await command();
+    panel.pass(59999);
+    assert.equal(panel.visible, false); assert.match(panel.text(), /^Applying changes…/);
+    panel.pass(1);
+    assert.equal(panel.text(), 'Still applying changes…\nFigma has not finished this command yet. Closing the plugin stops it.');
+    assert.deepEqual(panel.shown, shown); assert.equal(panel.hiding, false);
+    await finish();
+    assert.equal(panel.visible, true);
+    panel.pass(2999);
+    assert.equal(panel.visible, true);
+    panel.pass(1);
+    assert.equal(panel.visible, false);
+  }
+});
+
+test('commands run while the plugin keeps its panel hidden, also one that fails, and their answers arrive', async t => {
+  const bridge = await setup(t), { fake, panel } = openPlugin(t, bridge, 'One');
+  await until(panel.connected, 'connection');
+  assert.equal(fake.ui.visible, true);
+  panel.pass3s();
+  assert.equal(fake.ui.visible, false);
+  const made = await bridge.call('/command', { op: 'node.create', kind: 'FRAME' }, { target: panel.target });
+  assert.equal(made.ok, true); assert.equal(fake.figma.currentPage.children[0].id, made.data.id);
+  assert.equal((await bridge.call('/command', { op: 'nonsense' }, { target: panel.target })).ok, false);
+  await until(() => /^Connected\nError: /.test(panel.text()), 'the panel is done');
+  assert.equal(fake.ui.visible, false); assert.deepEqual(panel.shown, [false]);
+  await bridge.close();
+  await until(() => fake.ui.visible, 'the panel is back');
+});
+
+test('the plugin shows and hides its panel only when the message says true or false', async () => {
+  const fake = createFake();
+  loadPlugin(fake);
+  assert.equal(fake.ui.visible, true, 'it opens visible');
+  for (const visible of [false, true]) {
+    await fake.ui.send({ type: 'panel', visible });
+    assert.equal(fake.ui.visible, visible);
+    for (const wrong of [undefined, null, 0, 1, '', 'false', {}, []]) await fake.ui.send({ type: 'panel', visible: wrong });
+    await fake.ui.send({ type: 'panel' });
+    assert.equal(fake.ui.visible, visible);
+  }
 });

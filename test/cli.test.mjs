@@ -169,7 +169,7 @@ test('status names a pending command and, once its plugin is gone, what to ask t
   const stuck = await cli(['status']);
   assert.equal(stuck.code, 0); assert.match(stuck.out, /^[^\n]+\n$/);
   assert.equal(stuck.json.connected, false); assert.deepEqual(stuck.json.pending, busy.json.pending);
-  assert.match(stuck.json.note, /person at the computer.*open Design Bridge in Figma and click 'Use this document'.*unknown.*before repeating/);
+  assert.match(stuck.json.note, /person at the computer: if the Design Bridge panel says it is still applying changes or waiting for Figma, let it finish.*otherwise run Design Bridge in Figma again and click 'Use this document'\..*unknown.*before repeating/);
 });
 
 // 1480 bytes until palette took --harmony and --base, which are 35 of the 60 more.

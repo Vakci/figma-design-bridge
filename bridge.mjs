@@ -260,6 +260,6 @@ export async function start({ dir, port = 3847, log = console.log, idle = IDLE }
   log(`Design Bridge is listening on http://127.0.0.1:${server.address().port}`);
   log(created ? 'A new key was created. Run the Design Bridge plugin in Figma; if it is already open, run it again.' : 'Run the Design Bridge plugin in Figma. It connects by itself.');
   log('Keep this process running. Stop with Ctrl+C.');
-  log(`It stops by itself ${idle.panel / MINUTE} minutes after the panel is closed.`);
+  log(`It stops by itself ${idle.panel / MINUTE} minutes after the plugin is stopped or its file is closed.`);
   return server;
 }

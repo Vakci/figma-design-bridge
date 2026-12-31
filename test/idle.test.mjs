@@ -205,7 +205,7 @@ test('start ends by itself without a word about the key, frees the port and leav
   const files = () => ['session.json', 'key.html'].map(name => readFileSync(join(dir, name))), before = files();
   const server = await start({ dir, port: 0, log: line => lines.push(line) }), { port } = server.address(), closed = once(server, 'close');
   t.after(() => stop(server));
-  assert.match(lines.at(-1), /stops by itself 3 minutes after the panel is closed/);
+  assert.match(lines.at(-1), /stops by itself 3 minutes after the plugin is stopped or its file is closed\./);
   const up = lines.length;
   pass(t, 10 * MINUTE - SECOND);
   assert.ok(server.listening);
