@@ -24,7 +24,7 @@ npm link
 
 Posle `npm link` komanda `design-bridge` radi iz svakog foldera. Ako ti sistem to ne dozvoli, umesto `design-bridge` piši `node <putanja do klona>/cli.mjs`.
 
-**2. Pokreni servis** i ostavi ga da radi u zasebnom terminalu. Uradi to pre sledećeg koraka: prvo pokretanje pravi fajl sa ključem, a bez njega Figma neće da pokrene plugin.
+**2. Pokreni servis** u zasebnom terminalu i ostavi taj terminal otvoren dok radiš. Uradi to pre sledećeg koraka: prvo pokretanje pravi fajl sa ključem, a bez njega Figma neće da pokrene plugin.
 
 ```sh
 design-bridge start
@@ -32,7 +32,9 @@ design-bridge start
 
 **3. Uvezi i pokreni plugin.** U Figma desktop aplikaciji otvori nov dizajn fajl, izaberi **Plugins → Development → Import plugin from manifest…** i u klonu izaberi `manifest.json`. Zatim pokreni **Plugins → Development → Design Bridge**. Na panelu će pisati **Connected**; ništa ne moraš da nalepiš. Ostavi panel otvoren dok radiš.
 
-Uvoz radiš samo jednom. Ubuduće: `design-bridge start`, pa pokreni plugin u fajlu u kom želiš da radiš.
+Uvoz radiš samo jednom. Ubuduće je najlakše da agentu, kad dobije [skill](#prva-komanda), kažeš da pokrene Design Bridge. On pokreće servis u pozadini, a ti pokreneš plugin u fajlu u kom želiš da radiš. Drugi način je `design-bridge start` u terminalu.
+
+Servis se sam gasi 3 minuta pošto zatvoriš panel, ili posle 10 minuta ako se nijedan panel nije povezao, pa ništa ne ostaje da radi bez potrebe. Održava ga samo komanda na koju Figma još nije odgovorila.
 
 ## Prva komanda
 

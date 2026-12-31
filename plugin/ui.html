@@ -101,7 +101,7 @@
         if (error.status === 401) { wanted = false; other = null; ending = ['The connection key has changed', RUN_AGAIN]; }
         else if (error.status === 409 && error.document !== undefined) { other = error.document; showWaiting(error.pending, force && error.message); await pause(5000); }
         else {
-          show(error.status ? 'Reconnecting…' : 'The service is not running. Retrying…', error.status ? error.message : 'Start it with design-bridge start.');
+          show(error.status ? 'Reconnecting…' : 'The service is not running. Retrying…', error.status ? error.message : 'Ask your agent to start Design Bridge, or run design-bridge start.');
           await pause(delay);
           delay = longer(delay);
         }

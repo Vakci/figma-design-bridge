@@ -24,7 +24,7 @@ npm link
 
 `npm link` makes `design-bridge` available in every folder. If it is not allowed to, use `node <path to the clone>/cli.mjs` wherever this page says `design-bridge`.
 
-**2. Start the bridge** and leave it running in its own terminal. Do this before the next step: the first start creates the key file, and Figma refuses to run the plugin without it.
+**2. Start the bridge** in its own terminal and leave that open while you work. Do this before the next step: the first start creates the key file, and Figma refuses to run the plugin without it.
 
 ```sh
 design-bridge start
@@ -32,7 +32,9 @@ design-bridge start
 
 **3. Import and run the plugin.** In the Figma desktop app open a new design file, choose **Plugins → Development → Import plugin from manifest…** and pick `manifest.json` in the clone. Then run **Plugins → Development → Design Bridge**. The panel says **Connected**, with nothing to paste. Leave it open while you work.
 
-The import is needed once. From then on: `design-bridge start`, then run the plugin in the file you want to work on.
+The import is needed once. From then on the easiest way to begin is to tell your agent, once it has [the skill](#install-the-skill), to start Design Bridge. It runs the service in the background, and you run the plugin in the file you want to work on. The other way is `design-bridge start` in a terminal.
+
+The service stops by itself 3 minutes after you close the panel, or after 10 minutes if no panel ever connected, so nothing is left running. Only a command that Figma has not answered keeps it up.
 
 ## First command
 
@@ -116,9 +118,9 @@ A layer that could not be finished is removed again. If you put something of you
 
 | What you see | What to do |
 | --- | --- |
-| Figma: "An error occurred while loading the plugin environment" | The key file does not exist yet. Run `design-bridge start` once, then run the plugin again. |
-| Panel: "The service is not running. Retrying…" | Run `design-bridge start`. The panel connects by itself. |
-| Panel: "The connection key has changed" or "is missing" | Run `design-bridge start` if it is not running, then run the plugin again. Only a new run reads a new key. |
+| Figma: "An error occurred while loading the plugin environment" | The key file does not exist yet. Run `design-bridge start` once or ask your agent to start Design Bridge, then run the plugin again. |
+| Panel: "The service is not running. Retrying…" | Ask your agent to start Design Bridge, or run `design-bridge start`. The panel connects by itself. |
+| Panel: "The connection key has changed" or "is missing" | If the service is not running, ask your agent to start Design Bridge or run `design-bridge start`. Then run the plugin again. Only a new run reads a new key. |
 | Panel: "Another document is connected" or "Another run of this plugin is connected" | One panel holds the connection. Click **Use this document** to move it here, or close the other one. While a command is unfinished the button works only after its time limit of 60 seconds. |
 | `TARGET_CHANGED` | Another document, or a new run of the plugin, is connected. Nothing was sent. Run `design-bridge status` and check the document. |
 | `"connected":false` | The plugin is not open. Run it in Figma; `design-bridge status --wait` waits for it for 60 seconds. |
@@ -126,7 +128,7 @@ A layer that could not be finished is removed again. If you put something of you
 | "Port 3847 is already used", "Version mismatch" | Another program or an older bridge holds the port. Stop it, then run `design-bridge start`. |
 | "The answer would carry … bytes" | Read fewer nodes, or export at a lower `--scale` or `--max`. |
 
-After `git pull`, stop the bridge with Ctrl+C, start it again and run the plugin again.
+After `git pull`, stop the bridge with Ctrl+C, or ask the agent that started it to, then start it again and run the plugin again.
 
 ## Operation reference
 

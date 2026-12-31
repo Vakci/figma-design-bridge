@@ -5,6 +5,9 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createClient, MAX_BODY, targetOf, VERSION } from './client.mjs';
 import { loadOrCreateToken, newToken, readSession, repairKeyFile, writeSession } from './session.mjs';
 
+const MINUTE = 60000;
+/** How long `start` stays up without a panel: `first` when none has connected yet, `panel` after one has gone. */
+const IDLE = { first: 10 * MINUTE, panel: 3 * MINUTE };
 const origins = new Set(['null', 'https://www.figma.com', 'https://figma.com']);
 const reply = (res, code, data) => {
   if (!res.destroyed && !res.writableEnded) {
@@ -25,13 +28,15 @@ async function parse(req) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-/** With `token: null` every request gets 503 until `useToken` is called. */
-export function createBridge({ token = newToken(), version = VERSION, commandTimeout = 60000, pollTimeout = 20000, onRotate = async () => {} } = {}) {
+/** With `token: null` every request gets 503 until `useToken` is called. With `idle` (see IDLE) the bridge ends itself when nobody needs it. */
+export function createBridge({ token = newToken(), version = VERSION, commandTimeout = 60000, pollTimeout = 20000, onRotate = async () => {}, idle, log = () => {} } = {}) {
   // ponytail: one connected document and one in-flight command; add routing only for simultaneous files.
   let client = null;
   let poll = null;
   let job = null;
   let rotating = false;
+  let met = false; // A panel has connected in this run.
+  let idleSince = null; // Also cleared by whatever can begin and end between two checks.
   const history = new Map();
   let large; // ID of the one answer over 1 MB that the history keeps.
   let secret;
@@ -73,6 +78,24 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
     reply(poll.response, 200, { id: job.id, command: job.command });
     poll = null;
   }
+  function endWhenIdle() {
+    const every = Math.min(5000, idle.first, idle.panel);
+    let last = Date.now();
+    idleSince = last;
+    const timer = setInterval(() => {
+      const now = Date.now(), late = Math.abs(now - last - every) > 30000; // The computer slept: the panel needs a moment to poll again.
+      last = now;
+      if (active() || job || rotating) { idleSince = null; return; }
+      if (idleSince === null || late) idleSince = now;
+      const wait = met ? idle.panel : idle.first;
+      if (now - idleSince < wait) return;
+      clearInterval(timer);
+      log(`${met ? 'No panel for' : 'No panel connected in'} ${wait / MINUTE} minutes. Design Bridge has stopped; start it again with design-bridge start.`);
+      server.close();
+      server.closeAllConnections();
+    }, every);
+    server.on('close', () => clearInterval(timer));
+  }
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Design-Bridge', version);
     const origin = req.headers.origin;
@@ -104,12 +127,15 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
         abandonExpired();
         closePoll();
         client = { clientId: info.clientId, document: String(info.document || '').slice(0, 200), page: String(info.page || '').slice(0, 200), seen: Date.now() };
+        met = true;
+        idleSince = null;
         return reply(res, 200, { connected: true });
       }
       if (req.method === 'GET' && url.pathname === '/next') {
         if (!client || url.searchParams.get('clientId') !== client.clientId) return reply(res, 409, { error: 'Connect this document first' });
         if (poll) return reply(res, 409, { error: 'A poll is already active' });
         client.seen = Date.now();
+        idleSince = null;
         abandonExpired(); // A panel polls only when it holds no command, so this one was lost on the way.
         const waiting = { response: res, timer: setTimeout(() => {
           if (poll === waiting) poll = null;
@@ -148,7 +174,7 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
         catch (error) {
           await onRotate(token).catch(() => {}); // Best effort: the files may already hold part of the new key.
           return reply(res, 500, { error: 'The new key could not be saved: ' + error.message });
-        } finally { rotating = false; }
+        } finally { rotating = false; idleSince = null; }
         useToken(next);
         closePoll();
         client = null;
@@ -182,6 +208,7 @@ export function createBridge({ token = newToken(), version = VERSION, commandTim
     } catch (error) { reply(res, error.status || 400, { error: error.message }); }
   });
   server.on('close', () => { if (poll) clearTimeout(poll.timer); if (job) clearTimeout(job.timer); });
+  if (idle) server.once('listening', endWhenIdle);
   server.requestTimeout = 30000;
   return { server, token, useToken };
 }
@@ -211,8 +238,8 @@ export async function rotateOffline({ dir, port = 3847 }) {
 }
 
 /** Resolves to the running server, or to null when this folder's bridge already holds the port. */
-export async function start({ dir, port = 3847, log = console.log }) {
-  const { server, useToken } = createBridge({ token: null, onRotate: next => writeSession(dir, next) });
+export async function start({ dir, port = 3847, log = console.log, idle = IDLE }) {
+  const { server, useToken } = createBridge({ token: null, onRotate: next => writeSession(dir, next), idle, log });
   try { await listen(server, port, '127.0.0.1'); }
   catch (error) {
     if (error.code !== 'EADDRINUSE') throw error;
@@ -234,5 +261,6 @@ export async function start({ dir, port = 3847, log = console.log }) {
   log(`Design Bridge is listening on http://127.0.0.1:${server.address().port}`);
   log(created ? 'A new key was created. Run the Design Bridge plugin in Figma; if it is already open, run it again.' : 'Run the Design Bridge plugin in Figma. It connects by itself.');
   log('Keep this process running. Stop with Ctrl+C.');
+  log(`It stops by itself ${idle.panel / MINUTE} minutes after the panel is closed.`);
   return server;
 }

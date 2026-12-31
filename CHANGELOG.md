@@ -6,6 +6,7 @@
 - The plugin connects by itself. The key is persistent, is no longer printed, and `design-bridge rotate` replaces it. Run `rotate` once after upgrading, because 0.2.0 printed the key.
 - Every command except `status` and `document` needs `--target <code>` from `design-bridge status`.
 - `design-bridge start` and `status --wait`.
+- The service stops by itself 3 minutes after the panel is closed, or after 10 minutes when no panel ever connected. It stays while a command is unanswered or the key is being replaced.
 - `tree`, `get`, `find`, `styles`, `variables` and `fonts` take their arguments on the command line. `run -` reads stdin, and `run --out <file>` saves the answer and prints a summary.
 - The CLI prints compact JSON, or text for `tree`; `--pretty` indents. Reads print only their data and `run` leaves out the request ID. A refused command or failed read is one line on stderr. Unknown options and extra arguments are errors.
 - `result` prints the answer as `run` would have, and exits 1 when the command failed. `status` says what to ask the person at the computer when Figma no longer answers a pending command.
@@ -65,7 +66,7 @@ Seen on 2026-12-31 with a free account in Figma desktop on Windows:
 - `examples/starter.json` with its English texts, on a new page: 20 operations in 0.5 s, and the screen is 1040×705 as it was with the Serbian ones.
 - The mark in the panel, in Figma's dark theme. The light theme was seen in a browser only.
 
-**Not seen in live Figma:** a click on `Harmony` in Figma's panel for a set that `paletteCommands` built (seen for one built by hand from the same commands); a logo on a pale field and one with two shades of a hue, which the tests cover; a drag held at the moment of a rollback with this plugin (with a test plugin it snapped back); the warning for new `characters` and the new wording of `TARGET_CHANGED` (the fake only); library styles; more than one variable mode; macOS and Linux, where only the tests run.
+**Not seen in live Figma:** the service ending itself after the panel is closed; a click on `Harmony` in Figma's panel for a set that `paletteCommands` built (seen for one built by hand from the same commands); a logo on a pale field and one with two shades of a hue, which the tests cover; a drag held at the moment of a rollback with this plugin (with a test plugin it snapped back); the warning for new `characters` and the new wording of `TARGET_CHANGED` (the fake only); library styles; more than one variable mode; macOS and Linux, where only the tests run.
 
 ### 0.3 measured on the test fake
 

@@ -14,7 +14,7 @@ import { imageType, inlineFiles } from './inline.mjs';
 
 // Usage and description of each command. The help, the parser and the usage errors all read the usage.
 const COMMANDS = {
-  start: ['', 'run the bridge; keep it open'],
+  start: ['', 'run the bridge; ends by itself'],
   rotate: ['', 'replace the connection key'],
   'install-skill': ['[--claude | --codex]', 'link the agent skill'],
   status: ['[--wait s]', 'document, target, page, selection; --wait: for the plugin (60 s)'],
